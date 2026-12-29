@@ -1,4 +1,5 @@
 import SwiftUI
+import SchoolSession
 import WikiContract
 import WikiCore
 
@@ -27,6 +28,11 @@ struct GPACalculatorView: View {
     @State private var editor: Editor?
     @State private var action = LocalAction()
     @State private var confirmClear = false
+    @State private var schoolMode = false
+
+    private var rows: [LocalGradeEntry] {
+        schoolMode ? (store.school.grades?.entries ?? []) : store.grades
+    }
 
     private enum Editor: Identifiable {
         case add, edit(LocalGradeEntry)
@@ -39,10 +45,39 @@ struct GPACalculatorView: View {
     }
 
     var body: some View {
-        let summary = store.gradeSummary
+        let summary = GPACalculator.summarize(rows)
         List {
-            if store.local.problems[.grades] != nil {
+            if case .expired = store.school.state {
+                Label("教务会话已过期，请在“我的”中重新登录。", systemImage: "lock")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else if store.school.scope != nil {
+                Section {
+                    Picker("成绩来源", selection: $schoolMode) {
+                        Text("手动成绩").tag(false)
+                        Text("教务同步成绩").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("gpa.source")
+                    if schoolMode {
+                        Button {
+                            Task { await store.refreshSchoolGrades() }
+                        } label: {
+                            Label("刷新教务成绩", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(store.school.busy)
+                        if store.school.busy { ProgressView() }
+                        if let failure = store.school.failure {
+                            Text(failure.schoolMessage).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    if schoolMode { Text("教务成绩只读，仅在本次运行中保留。两种来源分别试算，不会重复计入。") }
+                }
+            }
+            if !schoolMode && store.local.problems[.grades] != nil {
                 Label("本机成绩暂时无法读取。请返回“我的”查看数据状态。", systemImage: "exclamationmark.triangle")
+            } else if schoolMode && store.school.grades == nil {
+                Text("尚未获取成绩，轻点刷新后查看。").foregroundStyle(.secondary)
             } else {
                 Section {
                     GradeSummaryCard(summary: summary)
@@ -51,7 +86,15 @@ struct GPACalculatorView: View {
                     Text("个人试算，以教务系统为准。")
                         .accessibilityIdentifier("gpa.disclaimer")
                 }
-                if store.grades.isEmpty {
+                if schoolMode {
+                    Section("教务同步成绩 · \(rows.count) 条") {
+                        if rows.isEmpty { Text("教务系统暂无成绩").foregroundStyle(.secondary) }
+                        ForEach(rows) { entry in
+                            GradeRow(entry: entry, reason: summary.skipped[entry.id])
+                                .accessibilityIdentifier("school.grade.row")
+                        }
+                    }
+                } else if store.grades.isEmpty {
                     Section {
                         Button { editor = .add } label: {
                             Label("添加第一条成绩", systemImage: "plus")
@@ -89,16 +132,18 @@ struct GPACalculatorView: View {
         .navigationTitle("绩点试算")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { editor = .add } label: { Label("添加成绩", systemImage: "plus") }
-                    .disabled(store.local.problems[.grades] != nil)
-                    .accessibilityIdentifier("gpa.add")
+            if !schoolMode {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { editor = .add } label: { Label("添加成绩", systemImage: "plus") }
+                        .disabled(store.local.problems[.grades] != nil)
+                        .accessibilityIdentifier("gpa.add")
+                }
             }
         }
         .sheet(item: $editor) { destination in
             switch destination {
-            case .add: GradeEditorSheet(store: store)
-            case .edit(let entry): GradeEditorSheet(store: store, entry: entry)
+            case .add: GradeEditorSheet(store: store).schoolPrivacyShield()
+            case .edit(let entry): GradeEditorSheet(store: store, entry: entry).schoolPrivacyShield()
             }
         }
         .confirmationDialog("清空全部本机成绩？此操作无法撤销。", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -106,6 +151,8 @@ struct GPACalculatorView: View {
             Button("取消", role: .cancel) {}
         }
         .localAction(action)
+        .onChange(of: store.school.scope) { schoolMode = false }
+        .schoolPrivacyShield()
     }
 
     @ViewBuilder private func skipped(_ summary: GPACalculator.Summary) -> some View {
@@ -113,13 +160,14 @@ struct GPACalculatorView: View {
             Text("跳过 0 条成绩").font(.subheadline).foregroundStyle(.secondary)
         } else {
             DisclosureGroup("跳过 \(summary.skipped.count) 条成绩") {
-                ForEach(store.grades.filter { summary.skipped[$0.id] != nil }) { entry in
+                ForEach(rows.filter { summary.skipped[$0.id] != nil }) { entry in
                     Button { editor = .edit(entry) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(entry.name).font(.body)
                             Text(summary.skipped[entry.id]?.title ?? "").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(schoolMode)
                 }
             }
             .accessibilityIdentifier("gpa.skipped")
@@ -216,6 +264,12 @@ private struct GradeRow: View {
                 Text(entry.name).font(.headline)
                 Text([entry.term, entry.code, entry.attemptType.title].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary)
+                if !entry.scoreText.isEmpty {
+                    Text("成绩 \(entry.scoreText)").font(.footnote.monospacedDigit())
+                }
+                if let replacement = entry.replacementTerm, !replacement.isEmpty {
+                    Text("补重学期 \(replacement)").font(.footnote).foregroundStyle(.secondary)
+                }
                 if let reason {
                     Label(reason.title, systemImage: "exclamationmark.triangle").font(.footnote)
                 }

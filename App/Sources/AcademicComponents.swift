@@ -47,6 +47,13 @@ extension LocalCourse {
     static let dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
     var dayTitle: String { Self.dayNames[day - 1] }
+    var sourceTitle: String {
+        switch source {
+        case .manual: "手动添加"
+        case .imported: "课表导入"
+        case .schoolSynced: "教务同步"
+        }
+    }
     var sectionsText: String {
         guard hasValidSections else { return sectionsRaw.isEmpty ? "节次待确认" : sectionsRaw }
         return startSection == endSection ? "第 \(startSection) 节" : "第 \(startSection)–\(endSection) 节"
@@ -244,6 +251,7 @@ struct CourseRow: View {
                     Circle().fill(course.color).frame(width: 9, height: 9).accessibilityHidden(true)
                     Text(course.name).font(.headline)
                 }
+                if course.source == .schoolSynced { SchoolCourseBadge() }
                 if !course.location.isEmpty || !course.teacher.isEmpty {
                     Text([course.location, course.teacher].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -275,13 +283,14 @@ struct PendingCourses: View {
         if !courses.isEmpty {
             Section {
                 ForEach(courses) { course in
-                    Button { route = .edit(course) } label: {
+                    Button { route = course.source == .schoolSynced ? .detail(course) : .edit(course) } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(course.name).font(.headline)
                             Text([course.dayTitle, course.sectionsText, course.weeksRaw.isEmpty ? "周次待确认" : course.weeksRaw]
                                 .joined(separator: " · "))
                                 .font(.subheadline).foregroundStyle(.secondary)
-                            Text("编辑时间").font(.footnote).foregroundStyle(.tint)
+                            Text(course.source == .schoolSynced ? "教务同步 · 查看原始时间" : "编辑时间")
+                                .font(.footnote).foregroundStyle(.tint)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
@@ -291,8 +300,18 @@ struct PendingCourses: View {
             } header: {
                 Text("时间待确认课程").accessibilityIdentifier("schedule.pending")
             } footer: {
-                Text("补全周次和节次后，课程将显示在对应的教学周。")
+                Text("手动课程可补全时间，教务课程请到学校系统核对后重新同步。")
             }
         }
+    }
+}
+
+struct SchoolCourseBadge: View {
+    var body: some View {
+        Label("教务同步", systemImage: "building.columns")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Color.accentColor.opacity(0.10), in: Capsule())
     }
 }

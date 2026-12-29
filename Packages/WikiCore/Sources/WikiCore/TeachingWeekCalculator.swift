@@ -47,16 +47,27 @@ public enum CampusCalendar {
 public enum TeachingWeekCalculator {
     /// An explicitly selected term never borrows an adjacent term's calendar.
     public static func calculate(now: Date, document: TermsDocument?, termId: String,
-                                 overrides: [UserTermOverride] = []) -> TeachingWeek {
+                                 overrides: [UserTermOverride] = [], syncedTerms: [TermDefinition] = []) -> TeachingWeek {
         let validDocument = document?.schemaVersion == 1 && document?.timeZone == "Asia/Shanghai"
-        let terms = validDocument ? (document?.terms ?? []) : []
+        var terms = validDocument ? (document?.terms ?? []) : []
+        // A selector entry alone is not a calendar. Prefer a confirmed school date
+        // over the bundle, while retaining a valid baseline for other semesters.
+        for synced in syncedTerms where !overrides.contains(where: { $0.termId == synced.id }) {
+            if synced.confirmed, let start = CampusCalendar.date(synced.week1Monday),
+               CampusCalendar.weekday(start) == 1 {
+                terms.removeAll { $0.id == synced.id }
+                terms.append(synced)
+            } else if !terms.contains(where: { $0.id == synced.id }) {
+                terms.append(TermDefinition(id: synced.id, week1Monday: nil, confirmed: false))
+            }
+        }
         let term = terms.first { $0.id == termId }
         let start: Date
         if let override = overrides.first(where: { $0.termId == termId }) {
             guard let monday = CampusCalendar.date(override.week1Monday) else { return .outOfRange }
             start = monday
         } else {
-            guard validDocument, let term else { return .outOfRange }
+            guard let term else { return .unconfirmed(termId: termId) }
             guard term.confirmed else { return .unconfirmed(termId: termId) }
             guard let monday = CampusCalendar.date(term.week1Monday) else { return .outOfRange }
             start = monday

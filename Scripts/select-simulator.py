@@ -8,13 +8,14 @@ import sys
 def select(devices):
     choices = []
     for runtime, models in devices.items():
-        match = re.search(r"\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime)
+        match = re.search(r"\.iOS-(\d+)(?:-(\d+))?(?:-(\d+))?$", runtime)
         if not match or int(match[1]) < 17:
             continue
         version = tuple(int(value or 0) for value in match.groups())
         for device in models:
-            name = device["name"]
-            if not name.startswith("iPhone ") or not device.get("isAvailable", True):
+            name = device.get("name", "")
+            if (not name.startswith("iPhone ") or not device.get("isAvailable", True)
+                    or device.get("availabilityError") or not device.get("udid")):
                 continue
             generation = re.search(r"iPhone (\d+)", name)
             choices.append((version, int(generation[1]) if generation else 0,

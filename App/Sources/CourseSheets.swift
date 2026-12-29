@@ -28,25 +28,29 @@ struct CourseDetailSheet: View {
                         }
                         DirectoryField(label: "周次", text: course.weeksRaw.isEmpty ? "待确认" : course.weeksRaw)
                         if course.needsConfirmation {
-                            Label("请编辑并确认周次和节次", systemImage: "exclamationmark.triangle")
+                            Label(course.source == .schoolSynced ? "请前往教务系统核对原始时间" : "请编辑并确认周次和节次",
+                                  systemImage: "exclamationmark.triangle")
                         }
                     }
                     if !course.note.isEmpty {
                         Section("备注") { Text(course.note) }
                     }
                     Section {
-                        DirectoryField(label: "来源", text: course.source == .manual ? "手动添加" : "课表导入")
+                        DirectoryField(label: "来源", text: course.sourceTitle)
                     }
                 }
                 .navigationTitle("课程详情")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("编辑") { editing = true }.accessibilityIdentifier("course.edit")
+                    if course.source != .schoolSynced {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("编辑") { editing = true }.accessibilityIdentifier("course.edit")
+                        }
                     }
                 }
             }
+            .schoolPrivacyShield()
         }
     }
 }

@@ -10,16 +10,39 @@ final class AppUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(theme: String = "light", type: String = "standard", seeded: Bool = true) -> XCUIApplication {
+    private func launch(theme: String = "light", type: String = "standard", seeded: Bool = true,
+                        school: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
                                "-uiTestTheme", theme, "-uiTestDynamicType", type,
                                "-uiTestFixedDate", "2026-09-07T09:00:00+08:00"]
         if seeded { app.launchArguments += ["-uiTestSeedSampleSchedule", "-uiTestSeedSampleGrades"] }
+        if school { app.launchArguments.append("-uiTestSeedSchoolSync") }
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["校园"].waitForExistence(timeout: 10))
         return app
+    }
+
+    @MainActor
+    func testOfflineSchoolSyncPreviewAndLogout() {
+        let app = launch(seeded: false, school: true)
+        _ = find("today.highlight", in: app)
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(find("school.status", in: app).label.contains("2026-2027-1"))
+        _ = find("school.gradeStatus", in: app)
+        _ = find("school.term", in: app)
+        capture("school-sync-light-standard")
+        let logout = find("school.logout", in: app)
+        if !logout.isHittable { app.swipeUp() }
+        logout.tap()
+        let confirm = app.buttons["确认退出并清除"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        _ = find("school.login", in: app)
+        app.tabBars.buttons["今日"].tap()
+        _ = find("schedule.empty.add", in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["today.highlight"].exists)
     }
 
     @MainActor

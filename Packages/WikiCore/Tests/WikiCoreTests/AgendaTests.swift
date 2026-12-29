@@ -134,6 +134,30 @@ final class AgendaTests: XCTestCase {
                                                        termId: term), .outOfRange)
     }
 
+    func testSchoolDatesOverrideTheBundleAndRespectUserSettings() throws {
+        let now = try date("2026-09-14T08:30:00+08:00")
+        let school = TermDefinition(id: term, week1Monday: "2026-09-07", confirmed: true)
+        let unknown = TermDefinition(id: term, week1Monday: nil, confirmed: false)
+        let custom = UserTermOverride(termId: term, week1Monday: "2026-09-14", updatedAtISO8601: "2026-09-14T00:00:00Z")
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: document(), termId: term,
+                                                       syncedTerms: [unknown]), .week(3))
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: document(), termId: term,
+                                                       syncedTerms: [school]), .week(2))
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: nil, termId: term,
+                                                       syncedTerms: [unknown]), .unconfirmed(termId: term))
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: nil, termId: term),
+                       .unconfirmed(termId: term))
+        let past = TermDefinition(id: term, week1Monday: "2026-08-31", endExclusive: "2026-09-07", confirmed: true)
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: nil, termId: term,
+                                                       overrides: [custom], syncedTerms: [past]), .week(1))
+        XCTAssertEqual(TeachingWeekCalculator.calculate(now: now, document: document(), termId: term,
+                                                       overrides: [custom], syncedTerms: [school]), .week(1))
+        let agenda = try TodayAgendaEngine.agenda(now: now, document: document(), termId: term,
+                                                  syncedTerms: [school], courses: [course("同步", 1, 2)], campusTimes: times)
+        XCTAssertEqual(agenda.teachingWeek, .week(2))
+        XCTAssertEqual(agenda.nextOrCurrentLesson?.course.name, "同步")
+    }
+
     func testCampusSwitchAndUnavailableClock() throws {
         let rows = try [course("正常", 1, 2), course("晚课", 11, 12)]
         let other = try agenda("09:00:00", courses: rows, campusTimes: [["08:00", "08:45"], ["08:55", "09:40"]])

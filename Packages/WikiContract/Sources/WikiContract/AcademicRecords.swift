@@ -5,7 +5,7 @@ public enum CampusID: String, CaseIterable, Codable, Sendable {
 }
 
 public enum CourseSource: String, Codable, Sendable {
-    case manual, imported
+    case manual, imported, schoolSynced
 }
 
 public struct LocalCourse: Codable, Sendable, Identifiable, Equatable {
@@ -125,9 +125,11 @@ public struct LocalGradeEntry: Codable, Identifiable, Equatable, Sendable {
     public let term, code, name, credit, point: String
     public let attemptType: GradeAttemptType
     public let scoreText, note: String
+    public let replacementTerm: String?
 
     public init(id: UUID = UUID(), term: String, code: String, name: String, credit: String,
-                point: String, attemptType: GradeAttemptType = .regular, scoreText: String = "", note: String = "") {
+                point: String, attemptType: GradeAttemptType = .regular, scoreText: String = "", note: String = "",
+                replacementTerm: String? = nil) {
         self.id = id
         self.term = term
         self.code = code
@@ -137,6 +139,7 @@ public struct LocalGradeEntry: Codable, Identifiable, Equatable, Sendable {
         self.attemptType = attemptType
         self.scoreText = scoreText
         self.note = note
+        self.replacementTerm = replacementTerm
     }
 }
 

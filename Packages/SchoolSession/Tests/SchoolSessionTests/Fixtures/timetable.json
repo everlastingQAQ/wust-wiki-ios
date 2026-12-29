@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "result": {
+    "provider": "wust-local",
+    "schoolYear": "2026-2027",
+    "semester": 1,
+    "lessons": [
+      {"name": "工程制图示例", "day": 4, "weeks": "1-7单", "sections": [1,2,4]},
+      {"name": "实践示例", "day": 7, "weeks": "待确认", "sections": "未知"},
+      {"name": "外语示例", "day": 3, "weeks": [2,4,6], "startSection": 3, "length": 2}
+    ]
+  }
+}

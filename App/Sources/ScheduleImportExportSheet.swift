@@ -139,7 +139,8 @@ struct ScheduleImportExportSheet: View {
         Section {
             LabeledContent("学期", value: store.termId)
             LabeledContent("校区", value: campus.title)
-            LabeledContent("课程", value: "\(store.courses.count) 门")
+            LabeledContent("手动与导入课程", value: "\(store.manualCourses.count) 门")
+            Text("不包含教务同步课程。").font(.footnote).foregroundStyle(.secondary)
             if let export {
                 ShareLink(item: export.url) {
                     Label("分享 JSON 文件", systemImage: "square.and.arrow.up")
@@ -184,7 +185,7 @@ struct ScheduleImportExportSheet: View {
         busy = true
         defer { busy = false }
         let bundle = ScheduleExportBundle(exportedAtISO8601: ISO8601DateFormatter().string(from: store.now),
-                                          termId: store.termId, campus: campus, courses: store.courses)
+                                          termId: store.termId, campus: campus, courses: store.manualCourses)
         do {
             export = try await Task.detached(priority: .userInitiated) { try ScheduleExportFile(bundle) }.value
             await store.log(.exportSchedule)

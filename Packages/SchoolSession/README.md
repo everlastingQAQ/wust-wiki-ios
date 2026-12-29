@@ -1,0 +1,35 @@
+# SchoolSession
+
+## 接入
+
+Swift 6，iOS 17、macOS 14 和 Linux。生产代码只依赖 Foundation、Linux 的 FoundationNetworking 以及本仓库的 WikiContract、WikiCore。当前支持武科大本科教务系统。每次登录都生成新的随机作用域和递增代次。同一作用域中，相同学期与资源的并发请求共享一次读取。退出时先取消请求、作废作用域并清除本机会话，再尽力通知学校退出。
+
+`SchoolAuthClient` 注入单次 HTTP 请求、人工验证、通行密钥和登录表单加密。统一认证表单的执行参数、隐藏字段、盐值和目标必须匹配。iOS 端通过 CommonCrypto 完成学校所需的 AES-CBC 表单加密。缺少加密器时走可见的网页登录。学校返回的会话必须通过教务端校验。填写学号时，在内存中比对教务端返回的学号，防止人工验证切换账号。只将作用域和白名单内的会话 Cookie 写入 `CredentialStore`，不保存账号、密码、浏览器偏好或成绩。教务端会话须含可用于教务页面的 `JSESSIONID` 或 `SESSION`。
+
+```swift
+public protocol VerificationChallengeHandler: Sendable {
+    func handle(_ challenge: LoginChallenge, at url: URL, cookies: [SchoolCookie]) async throws -> LoginChallengeResponse
+}
+
+public protocol PasskeyAssertionProvider: Sendable {
+    func assertion(for loginURL: URL) async throws -> PasskeyAssertion
+}
+```
+
+在 `WUSTWikiApp.init()` 创建 `AppStore` 时传入自定义实现即可。调试构建保留原有的 `isUITest` 参数，避免预览连接网络。省略参数时使用应用内的可见验证页和系统设备验证。
+
+```swift
+store = AppStore(now: Date(), verification: MyVisibleHandler(), passkeys: MyPasskeyProvider())
+```
+
+处理器须向用户展示真实学校页面，让用户手动完成滑块、图片验证码、短信或二次验证。完成后返回 `.completed(cookies: cookies)` 或带学校签发的 `ticket`，取消则返回 `.cancelled`。只在用户主动选择设备验证时调用通行密钥接口。无可用凭证返回 `.unavailable`，让学校网页继续验证可返回 `.interactiveWeb`。仅在学校已接受真实断言后才能返回 `.authenticated(cookies:)`。本机解锁本身不能代表学校验证成功。
+
+## Integration
+
+The package targets undergraduate WUST CAS and the academic portal. The client accepts one-hop transports, the two protocols above and a CBC encryptor. Supply custom implementations through the `AppStore` initializer in `WUSTWikiApp` as shown. Leave the UI-test flag intact in Debug. The package defaults to requiring human verification and an unavailable passkey provider. The app supplies an ephemeral, visible WKWebView and a device-owner gate. The school handles the actual passkey ceremony.
+
+Complete challenges only through a visible user interaction. Return school-issued cookies or a service ticket, or cancel. Never treat a device unlock as a school assertion. Every successful login is checked against the academic portal. When a student number was supplied, it must match the portal identity before any session is stored. A missing encryptor routes login to the browser.
+
+Each login creates a fresh scope and cookie jar. Pass the captured scope into queries. Duplicate queries share a task, and logout revokes the generation before local deletion and best-effort remote sign-out. Restoration reads only local state. The next explicit refresh checks server expiry. Only allowlisted session cookies are saved. The academic portal must issue a `JSESSIONID` or `SESSION` cookie valid for academic pages. Synced timetable and terms have separate protected caches in the app. Grades stay in memory.
+
+Run `swift test --package-path Packages/SchoolSession` from the repository root. The fixtures and HTTP transport are synthetic and require no school account or network.

@@ -1,9 +1,339 @@
 import XCTest
+import SchoolSession
 import WikiCore
 import WikiContract
 @testable import WUSTWiki
 
 final class AppTests: XCTestCase {
+    @MainActor
+    private func schoolStore(_ folder: URL, credentials: any CredentialStore,
+                             network: AppSchoolTransport = AppSchoolTransport()) async throws -> AppStore {
+        let client = SchoolAuthClient(transport: network, verification: AppSchoolVerification())
+        let session = SchoolSessionActor(client: client, credentials: credentials)
+        let now = try XCTUnwrap(CampusCalendar.date("2026-09-07"))
+        let store = AppStore(now: now, isUITest: true, persistence: LocalPersistence(directory: folder),
+                             schoolSession: session)
+        await store.loadLocalData()
+        await store.restoreSchool()
+        return store
+    }
+
+    @MainActor
+    func testSchoolAndManualStoresStaySeparateAcrossRestoreAndLogout() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let credentials = InMemoryCredentialStore()
+        let store = try await schoolStore(folder, credentials: credentials)
+        try await store.loadExampleSchedule(campus: .huangjiahu)
+        try await store.loadExampleGrades()
+        let manual = store.manualCourses
+        let grades = store.grades
+        let courseFile = folder.appendingPathComponent("courses.json")
+        let gradeFile = folder.appendingPathComponent("grades.json")
+        let courseBytes = try Data(contentsOf: courseFile)
+        let gradeBytes = try Data(contentsOf: gradeFile)
+        await store.loginSchool()
+        let scope = try XCTUnwrap(store.school.scope)
+        await store.refreshSchoolTimetable(campus: .huangjiahu)
+        await store.refreshSchoolGrades()
+        XCTAssertEqual(store.courses.count, manual.count + 1)
+        XCTAssertEqual(store.manualCourses, manual)
+        XCTAssertEqual(store.grades, grades)
+        XCTAssertEqual(store.school.grades?.entries.first?.name, "合成成绩")
+        XCTAssertEqual(store.teachingWeek, .week(2))
+        let synced = try XCTUnwrap(store.school.timetable?.courses.first)
+        XCTAssertEqual(synced.source, .schoolSynced)
+        let mixed = ScheduleExportBundle(exportedAtISO8601: "2026-09-07T00:00:00Z", termId: store.termId,
+                                         campus: .huangjiahu, courses: store.courses)
+        XCTAssertThrowsError(try ScheduleExportFile(mixed))
+        let manualOnly = ScheduleExportBundle(exportedAtISO8601: mixed.exportedAtISO8601, termId: store.termId,
+                                              campus: .huangjiahu, courses: store.manualCourses)
+        let export = try ScheduleExportFile(manualOnly)
+        XCTAssertFalse(export.text.contains(synced.name))
+        XCTAssertFalse(export.text.contains("schoolSynced"))
+        do {
+            try await store.saveCourse(synced)
+            XCTFail("A school course escaped into manual storage")
+        } catch { XCTAssertEqual(error as? LocalPersistence.Problem, .unavailable) }
+        for name in ["school-synced-terms.json", "school-synced-schedule.json", "school-scope.json"] {
+            let file = folder.appendingPathComponent(name)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+            let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            XCTAssertFalse(text.contains("合成成绩"))
+            XCTAssertFalse(text.contains("JSESSIONID"))
+        }
+        let reopened = try await schoolStore(folder, credentials: credentials)
+        XCTAssertEqual(reopened.school.scope, scope)
+        XCTAssertEqual(reopened.courses, store.courses)
+        XCTAssertNil(reopened.school.grades)
+        await reopened.logoutSchool()
+        XCTAssertEqual(reopened.school.state, .signedOut)
+        XCTAssertEqual(reopened.courses, manual)
+        XCTAssertEqual(reopened.grades, grades)
+        XCTAssertTrue(reopened.school.terms.isEmpty)
+        XCTAssertNil(credentials.load(for: scope))
+        XCTAssertEqual(try Data(contentsOf: courseFile), courseBytes)
+        XCTAssertEqual(try Data(contentsOf: gradeFile), gradeBytes)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
+                       Set(["courses.json", "grades.json"]))
+        let report = await store.diagnostics.report()
+        for value in ["合成成绩", "合成教务课程", "JSESSIONID", scope.id.uuidString] {
+            XCTAssertFalse(report.contains(value))
+        }
+    }
+
+    @MainActor
+    func testSchoolSwitchInvalidatesScopeAndStaleDiskWrites() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let credentials = InMemoryCredentialStore()
+        let store = try await schoolStore(folder, credentials: credentials)
+        await store.loginSchool()
+        await store.refreshSchoolTimetable(campus: .qingshan)
+        await store.refreshSchoolGrades()
+        let oldScope = try XCTUnwrap(store.school.scope)
+        let oldSchedule = try XCTUnwrap(store.school.timetable)
+        await store.loginSchool()
+        let next = try XCTUnwrap(store.school.scope)
+        XCTAssertNotEqual(next.id, oldScope.id)
+        XCTAssertGreaterThan(next.generation, oldScope.generation)
+        XCTAssertNil(credentials.load(for: oldScope))
+        XCTAssertNil(store.school.grades)
+        XCTAssertTrue(store.courses.isEmpty)
+        do {
+            try await store.persistence.saveSchoolSchedule(oldSchedule, scope: oldScope, now: store.now)
+            XCTFail("A revoked scope wrote through a later login")
+        } catch { XCTAssertEqual(error as? SchoolSyncError, .cancelled) }
+        let cache = try await store.persistence.loadSchool()
+        XCTAssertEqual(cache?.scope, next)
+        XCTAssertNil(cache?.timetable)
+    }
+
+    @MainActor
+    func testExpiryRevokesGradesEvenWhenKeychainCleanupFails() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let network = AppSchoolTransport()
+        let store = try await schoolStore(folder, credentials: FailingCredentialCleanup(), network: network)
+        try await store.loadExampleGrades()
+        let manual = store.grades
+        await store.loginSchool()
+        let scope = try XCTUnwrap(store.school.scope)
+        await store.refreshSchoolGrades()
+        XCTAssertNotNil(store.school.grades)
+        await network.expire()
+        await store.refreshSchoolGrades()
+        XCTAssertEqual(store.school.state, .expired(scope))
+        XCTAssertEqual(store.school.failure, .storageFailure)
+        XCTAssertNil(store.school.grades)
+        XCTAssertNil(store.school.gradeSync)
+        XCTAssertNil(store.school.scope)
+        XCTAssertEqual(store.grades, manual)
+    }
+
+    @MainActor
+    func testDelayedScopeActivationCannotReplaceANewerLogin() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let persistence = LocalPersistence(directory: folder)
+        let first = UUID()
+        let second = UUID()
+        try await persistence.prepareSchoolLogin(first, keychain: nil)
+        try await persistence.clearSchool()
+        let current = SchoolAccountScope(generation: 2)
+        try await persistence.prepareSchoolLogin(second, keychain: nil)
+        try await persistence.beginSchool(current, login: second, now: .distantPast)
+        do {
+            try await persistence.beginSchool(SchoolAccountScope(generation: 1), login: first, now: .distantPast)
+            XCTFail("A late login wrote over the active school account")
+        } catch { XCTAssertEqual(error as? SchoolSyncError, .cancelled) }
+        let disk = try await persistence.loadSchool()
+        XCTAssertEqual(disk?.scope, current)
+    }
+
+    @MainActor
+    func testCorruptSchoolScheduleAndTermsRecoverWithoutErasingManualData() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let credentials = InMemoryCredentialStore()
+        let initial = try await schoolStore(folder, credentials: credentials)
+        try await initial.loadExampleSchedule(campus: .huangjiahu)
+        await initial.loginSchool()
+        await initial.refreshSchoolTimetable(campus: .huangjiahu)
+        let file = folder.appendingPathComponent("school-synced-schedule.json")
+        try Data("{".utf8).write(to: file)
+        let store = try await schoolStore(folder, credentials: credentials)
+        XCTAssertEqual(store.school.failure, .parseFailure)
+        XCTAssertNil(store.school.timetable)
+        XCTAssertEqual(store.courses, initial.manualCourses)
+        XCTAssertEqual(store.school.terms, initial.school.terms)
+        XCTAssertEqual(try Data(contentsOf: file), Data("{".utf8))
+        await store.refreshSchoolTimetable(campus: .huangjiahu)
+        XCTAssertNil(store.school.failure)
+        XCTAssertEqual(store.courses, initial.courses)
+        try Data("{".utf8).write(to: folder.appendingPathComponent("school-synced-terms.json"))
+        let refreshed = try await schoolStore(folder, credentials: credentials)
+        XCTAssertEqual(refreshed.school.failure, .parseFailure)
+        XCTAssertTrue(refreshed.school.terms.isEmpty)
+        XCTAssertEqual(refreshed.courses, initial.courses)
+    }
+
+    @MainActor
+    func testBadSchoolRefreshPreservesLastSuccessfulSchedule() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let network = AppSchoolTransport()
+        let store = try await schoolStore(folder, credentials: InMemoryCredentialStore(), network: network)
+        await store.loginSchool()
+        await store.refreshSchoolTimetable(campus: .qingshan)
+        let schedule = try XCTUnwrap(store.school.timetable)
+        let file = folder.appendingPathComponent("school-synced-schedule.json")
+        let bytes = try Data(contentsOf: file)
+        await network.emptySchedule()
+        await store.refreshSchoolTimetable(campus: .qingshan)
+        XCTAssertEqual(store.school.failure, .parseFailure)
+        XCTAssertEqual(store.school.timetable, schedule)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        await network.breakSchedule()
+        await store.refreshSchoolTimetable(campus: .qingshan)
+        XCTAssertEqual(store.school.failure, .parseFailure)
+        XCTAssertEqual(store.school.timetable, schedule)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    @MainActor
+    func testManualTermSelectionDuringSyncSurvivesReopen() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let network = AppSchoolTransport()
+        let credentials = InMemoryCredentialStore()
+        let store = try await schoolStore(folder, credentials: credentials, network: network)
+        await store.loginSchool()
+        await network.holdSchedule()
+        let refresh = Task { await store.refreshSchoolTimetable(campus: .qingshan) }
+        await network.waitForSchedule()
+        try await store.selectTerm("2026-2027-2", week1: nil)
+        await network.resumeSchedule()
+        await refresh.value
+        XCTAssertEqual(store.school.timetable?.termId, "2026-2027-1")
+        XCTAssertEqual(store.termId, "2026-2027-2")
+        let reopened = try await schoolStore(folder, credentials: credentials)
+        XCTAssertEqual(reopened.termId, "2026-2027-2")
+        XCTAssertTrue(reopened.courses.isEmpty)
+        await reopened.refreshSchoolTimetable(termId: "2026-2027-1", campus: .huangjiahu)
+        XCTAssertEqual(reopened.termId, "2026-2027-1")
+        await reopened.logoutSchool()
+        XCTAssertEqual(reopened.termId, "2026-2027-2")
+    }
+
+    @MainActor
+    func testSwitchWhileSchoolTimetableIsInFlight() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let network = AppSchoolTransport()
+        let credentials = InMemoryCredentialStore()
+        let store = try await schoolStore(folder, credentials: credentials, network: network)
+        await store.loginSchool()
+        let first = try XCTUnwrap(store.school.scope)
+        await network.holdSchedule()
+        let refresh = Task { await store.refreshSchoolTimetable(campus: .huangjiahu) }
+        await network.waitForSchedule()
+        await store.logoutSchool()
+        await store.loginSchool()
+        let second = try XCTUnwrap(store.school.scope)
+        await network.resumeSchedule()
+        await refresh.value
+        XCTAssertNotEqual(first, second)
+        XCTAssertNil(store.school.failure)
+        XCTAssertNil(store.school.timetable)
+        XCTAssertNil(credentials.load(for: first))
+        let reopened = try await schoolStore(folder, credentials: credentials)
+        XCTAssertEqual(reopened.school.scope, second)
+        XCTAssertNil(reopened.school.timetable)
+    }
+
+    func testFreshInstallRequiresBothMarkersAndRetriesFailedWipe() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        var wipes = 0
+        XCTAssertThrowsError(try SchoolInstallation.prepare(directory: folder, defaults: defaults) {
+            throw SchoolSyncError.storageFailure
+        })
+        for _ in 0..<2 { try SchoolInstallation.prepare(directory: folder, defaults: defaults) { wipes += 1 } }
+        XCTAssertEqual(wipes, 1)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(".school-installation"))
+        try SchoolInstallation.prepare(directory: folder, defaults: defaults) { wipes += 1 }
+        defaults.removePersistentDomain(forName: suite)
+        try SchoolInstallation.prepare(directory: folder, defaults: defaults) { wipes += 1 }
+        XCTAssertEqual(wipes, 3)
+    }
+
+    @MainActor
+    func testCancelledChallengeIgnoresStaleCompletion() async throws {
+        let presenter = InteractiveChallengeHandler()
+        let url = try XCTUnwrap(URL(string: "https://auth.wust.edu.cn/authserver/login"))
+        let old = Task { try await presenter.handle(.slider, at: url, cookies: []) }
+        for _ in 0..<100 where presenter.prompt == nil { await Task.yield() }
+        let first = try XCTUnwrap(presenter.prompt)
+        old.cancel()
+        guard case .cancelled = try await old.value else { return XCTFail("A cancelled challenge was accepted") }
+        XCTAssertNil(presenter.prompt)
+        let new = Task { try await presenter.handle(.imageCaptcha, at: url, cookies: []) }
+        for _ in 0..<100 where presenter.prompt == nil { await Task.yield() }
+        let second = try XCTUnwrap(presenter.prompt)
+        presenter.resolve(first.id, with: .completed(cookies: []))
+        XCTAssertEqual(presenter.prompt?.id, second.id)
+        presenter.cancel()
+        guard case .cancelled = try await new.value else { return XCTFail("An old completion reached a new prompt") }
+        XCTAssertNil(presenter.prompt)
+    }
+
+    #if DEBUG
+    @MainActor
+    func testSchoolPreviewIsolatedFromPermanentStorageAndLiveLogin() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let now = try XCTUnwrap(CampusCalendar.date("2026-09-07"))
+        let store = AppStore(now: now, isUITest: true, persistence: LocalPersistence(directory: folder))
+        await store.loadLocalData()
+        store.seedSchoolSync()
+        XCTAssertNil(store.school.keychain)
+        XCTAssertEqual(store.teachingWeek, .week(2))
+        XCTAssertTrue(store.manualCourses.isEmpty)
+        XCTAssertFalse(store.courses.isEmpty)
+        XCTAssertTrue(store.courses.allSatisfy { $0.source == .schoolSynced })
+        XCTAssertTrue(store.grades.isEmpty)
+        XCTAssertEqual(store.school.grades?.entries.count, AcademicExamples.grades.count)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        await store.logoutSchool()
+        await store.loginSchool()
+        XCTAssertNil(store.school.presenter.prompt)
+        XCTAssertEqual(store.school.failure, .challengeRequired)
+        XCTAssertTrue(store.courses.isEmpty)
+        XCTAssertNil(store.school.grades)
+    }
+    #endif
+
+    func testCASSystemEncryptionIsPaddedAndRejectsBadLengths() throws {
+        let cipher = SystemCASPasswordEncryption()
+        let block = Data(repeating: 0, count: 16)
+        // AES-128 zero key, zero IV and one all-zero plaintext block.
+        let sample = try cipher.encrypt(block, key: block, iv: block)
+        XCTAssertEqual(sample.prefix(16).map { String(format: "%02x", $0) }.joined(), "66e94bd4ef8a2c3b884cfa59ca342b2e")
+        for length in [16, 24, 32] {
+            let output = try cipher.encrypt(block, key: Data(repeating: 0, count: length), iv: block)
+            XCTAssertEqual(output.count, 32)
+            XCTAssertNotEqual(Data(output.prefix(16)), block)
+        }
+        XCTAssertThrowsError(try cipher.encrypt(block, key: Data(), iv: block))
+    }
+
     @MainActor
     func testOfflineStore() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-07T09:00:00+08:00"))

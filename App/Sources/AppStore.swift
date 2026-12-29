@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SchoolSession
 import WikiCore
 import WikiContract
 
@@ -22,6 +23,7 @@ final class AppStore {
     let terms: TermsDocument?
     private(set) var now: Date
     let persistence: LocalPersistence
+    let school: SchoolAccount
     private(set) var local: LocalRecords
     private(set) var localReady = false
     private(set) var saving = false
@@ -39,9 +41,12 @@ final class AppStore {
 
     init(now: Date, isUITest: Bool = false, bundle: Bundle = .main,
          service: (any FoodServiceProtocol)? = nil, storage: CurriculumStorage? = nil,
-         persistence: LocalPersistence? = nil) {
+         persistence: LocalPersistence? = nil, schoolSession: SchoolSessionActor? = nil,
+         verification: (any VerificationChallengeHandler)? = nil,
+         passkeys: any PasskeyAssertionProvider = BiometricPasskeyProvider()) {
         self.now = now
         self.isUITest = isUITest
+        school = SchoolAccount(isUITest: isUITest, session: schoolSession, verification: verification, passkeys: passkeys)
         if let service {
             food = service
         } else if isUITest {
@@ -72,25 +77,30 @@ final class AppStore {
         now = Date()
     }
 
-    var termId: String { local.terms.activeTermId }
+    var termId: String { school.selectedTerm ?? local.terms.activeTermId }
     var termIDs: [String] {
         let choices = (terms?.terms.map(\.id) ?? []) + [termId] + local.courses.rows.map(\.termId)
-        return Set(choices).sorted()
+        return Set(choices + school.terms.map(\.id)).sorted()
     }
-    var courses: [LocalCourse] { local.courses.rows.filter { $0.termId == termId } }
+    var manualCourses: [LocalCourse] { local.courses.rows.filter { $0.termId == termId } }
+    var courses: [LocalCourse] {
+        guard let synced = school.timetable, synced.termId == termId else { return manualCourses }
+        return manualCourses + synced.courses
+    }
     var grades: [LocalGradeEntry] { local.grades }
     var gradeSummary: GPACalculator.Summary { GPACalculator.summarize(grades) }
     var hasExamples: Bool { courses.contains { local.courses.exampleIDs.contains($0.id) } }
     var teachingWeek: TeachingWeek {
         TeachingWeekCalculator.calculate(now: now, document: terms, termId: termId,
-                                         overrides: local.terms.overrides)
+                                         overrides: local.terms.overrides, syncedTerms: school.terms.map(\.definition))
     }
 
     func times(_ campus: Campus) -> [[String]] { catalog?.native.times[campus.rawValue] ?? [] }
 
     func agenda(campus: Campus) -> TodayAgenda {
         TodayAgendaEngine.agenda(now: now, document: terms, termId: termId,
-                                 overrides: local.terms.overrides, courses: courses, campusTimes: times(campus))
+                                 overrides: local.terms.overrides, syncedTerms: school.terms.map(\.definition),
+                                 courses: courses, campusTimes: times(campus))
     }
 
     func loadLocalData() async {
@@ -144,6 +154,7 @@ final class AppStore {
     }
 
     func saveCourse(_ course: LocalCourse) async throws {
+        guard course.source != .schoolSynced else { throw LocalPersistence.Problem.unavailable }
         try await commit(.courses, .saveCourse) { records in
             if let index = records.courses.rows.firstIndex(where: { $0.id == course.id }) {
                 records.courses.rows[index] = course
@@ -239,9 +250,11 @@ final class AppStore {
         let changed = id != termId
         try await commit(.terms, .updateTermOverride) { records in
             records.terms.activeTermId = id
+            records.terms.selectionRevision = UUID()
             records.terms.overrides.removeAll { $0.termId == id }
             if let next { records.terms.overrides.append(next) }
         }
+        school.selectedTerm = nil
         if changed { undoImportedIDs = [] }
     }
 

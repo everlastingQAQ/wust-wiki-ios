@@ -163,6 +163,7 @@ private struct LessonHighlight: View {
                     .background(course.color.opacity(0.15), in: Capsule())
             }
             Text(course.name).font(.title.bold())
+            if course.source == .schoolSynced { SchoolCourseBadge() }
             if let time = lesson.clockRange {
                 Text(time).font(.title3.weight(.medium).monospacedDigit())
             }

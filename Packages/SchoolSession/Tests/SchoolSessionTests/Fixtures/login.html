@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><title>统一身份认证</title></head><body>
+  <form method="post" id="pwdFromId" action="/authserver/login">
+    <input name="username"><input type="password" name="passwordText">
+    <input type="hidden" name="execution" value="example+flow=1">
+    <input type="hidden" name="_eventId" value="submit">
+    <input type="hidden" name="_csrf" value="one&amp;two">
+    <input type="hidden" name="passwordText" value="unused">
+    <input type="hidden" id="pwdEncryptSalt" value="0123456789abcdef">
+  </form>
+</body></html>

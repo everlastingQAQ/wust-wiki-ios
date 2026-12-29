@@ -8,6 +8,9 @@ final class ScheduleExportFile: Sendable {
     let text: String
 
     init(_ bundle: ScheduleExportBundle) throws {
+        guard !bundle.courses.contains(where: { $0.source == .schoolSynced }) else {
+            throw ScheduleImportEngine.Failure.invalidFile
+        }
         guard bundle.courses.count <= ScheduleImportEngine.maxLessons else {
             throw ScheduleImportEngine.Failure.tooManyLessons
         }

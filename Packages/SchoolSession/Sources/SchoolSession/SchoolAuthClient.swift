@@ -1,0 +1,228 @@
+import Foundation
+
+/// Immutable dependencies. Each login gets a new connection and an empty cookie jar.
+public struct SchoolAuthClient: Sendable {
+    public static func allowsVerificationNavigation(to url: URL) -> Bool {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return false }
+        parts.fragment = nil
+        guard let target = parts.url else { return false }
+        return SchoolEndpoints.allowed(target)
+    }
+
+    let transport: any HTTPTransport
+    let verification: any VerificationChallengeHandler
+    let passkeys: any PasskeyAssertionProvider
+    let encryption: (any CASPasswordEncrypting)?
+
+    public init(transport: any HTTPTransport = URLSessionHTTPTransport(),
+                verification: any VerificationChallengeHandler = RequireHumanVerification(),
+                passkeys: any PasskeyAssertionProvider = UnavailablePasskeyProvider(),
+                encryption: (any CASPasswordEncrypting)? = nil) {
+        self.transport = transport
+        self.verification = verification
+        self.passkeys = passkeys
+        self.encryption = encryption
+    }
+
+    func remoteLogout(cookies: SchoolCookieJar) async {
+        let url = SchoolEndpoints.logout
+        guard let header = cookies.header(for: url) else { return }
+        _ = try? await transport.send(SchoolHTTPRequest(url: url, cookie: header))
+    }
+}
+
+actor SchoolConnection {
+    let client: SchoolAuthClient
+    private(set) var jar: SchoolCookieJar
+
+    init(client: SchoolAuthClient, jar: SchoolCookieJar = SchoolCookieJar()) {
+        self.client = client
+        self.jar = jar
+    }
+
+    func request(_ url: URL, form: [String: String]? = nil, referer: URL? = nil,
+                 authenticating: Bool = false) async throws -> SchoolHTTPResponse {
+        try Task.checkCancellation()
+        guard SchoolEndpoints.allowed(url) else { throw SchoolSyncError.unsupportedPortalResponse }
+        let request = SchoolHTTPRequest(url: url, form: form, cookie: jar.header(for: url), referer: referer)
+        let response = try await client.transport.send(request)
+        try Task.checkCancellation()
+        switch response.status {
+        case 200, 301, 302, 303, 307, 308:
+            try jar.receive(response, at: url)
+            return response
+        case 401, 403: throw authenticating ? SchoolSyncError.invalidCredentials : SchoolSyncError.sessionExpired
+        case 429: throw SchoolSyncError.rateLimited
+        case 408, 500...599: throw SchoolSyncError.networkFailure
+        default: throw SchoolSyncError.unsupportedPortalResponse
+        }
+    }
+
+    func login(username: String?, password: String?, preferPasskey: Bool) async throws {
+        try await authenticate(username: username, password: password, preferPasskey: preferPasskey)
+        if let username {
+            // A person may have chosen a different account in the web challenge.
+            // Compare transiently before the session can be saved or made active.
+            try await confirmAccount(username.trimmed)
+        }
+    }
+
+    private func authenticate(username: String?, password: String?, preferPasskey: Bool) async throws {
+        let login = SchoolEndpoints.login
+        try Task.checkCancellation()
+        if preferPasskey {
+            let assertion = try await client.passkeys.assertion(for: login)
+            try Task.checkCancellation()
+            switch assertion {
+            case .unavailable: break
+            case .interactiveWeb:
+                try await verify(.interactiveWeb(url: login), at: login)
+                return
+            case .authenticated(let cookies):
+                try jar.merge(cookies)
+                try await probe()
+                return
+            }
+        }
+        guard let username, let password else {
+            try await verify(.interactiveWeb(url: login), at: login)
+            return
+        }
+        guard !username.trimmed.isEmpty, !password.isEmpty else { throw SchoolSyncError.invalidCredentials }
+        let initial = try await request(login, authenticating: true)
+        if initial.status != 200 {
+            try await finish(initial, at: login)
+            return
+        }
+        let source = try initial.text()
+        let page = try PortalHTML.parse(source)
+        if let challenge = Self.challenge(page, at: login) {
+            try await verify(challenge, at: login)
+            return
+        }
+        guard let encryption = client.encryption,
+              page.descendants("form").contains(where: { $0["id"] == "pwdFromId" }) else {
+            try await verify(.interactiveWeb(url: login), at: login)
+            return
+        }
+        let form = try PortalForm(document: page, id: "pwdFromId", page: login, destination: login)
+        let salts = form.element.descendants("input").filter { $0["id"] == "pwdEncryptSalt" }
+        guard salts.count == 1, let salt = salts.first?["value"]?.trimmed, [16, 24, 32].contains(salt.utf8.count),
+              form.fields["execution"]?.isEmpty == false, form.fields["_eventId"] == "submit" else {
+            throw SchoolSyncError.unsupportedPortalResponse
+        }
+        var fields = form.fields
+        fields["passwordText"] = nil
+        fields["username"] = username.trimmed
+        fields["password"] = try Self.encodedPassword(password, salt: salt, encryption: encryption)
+        fields["captcha"] = ""
+        let submitted = try await request(login, form: fields, referer: login, authenticating: true)
+        try await finish(submitted, at: login)
+    }
+
+    private static func encodedPassword(_ password: String, salt: String,
+                                        encryption: any CASPasswordEncrypting) throws -> String {
+        func randomASCII(count: Int) -> Data {
+            let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".utf8)
+            var generator = SystemRandomNumberGenerator()
+            return Data((0..<count).map { _ in alphabet.randomElement(using: &generator)! })
+        }
+        let plaintext = randomASCII(count: 64) + Data(password.utf8)
+        let ciphertext = try encryption.encrypt(plaintext, key: Data(salt.utf8), iv: randomASCII(count: 16))
+        guard ciphertext.count == (plaintext.count / 16 + 1) * 16 else {
+            throw SchoolSyncError.unsupportedPortalResponse
+        }
+        return ciphertext.base64EncodedString()
+    }
+
+    private static func challenge(_ page: PortalHTML, at url: URL) -> LoginChallenge? {
+        let elements = page.descendants()
+        let identifiers = elements.flatMap { [$0["id"], $0["name"], $0["class"]] }.compactMap { $0 }
+            .joined(separator: " ").lowercased()
+        let text = page.text.lowercased()
+        if url.path.contains("/reAuthCheck/") || identifiers.contains("smscode") || identifiers.contains("otpcode")
+            || ["短信验证码", "二次验证", "双因子", "动态码", "two-factor"].contains(where: text.contains) {
+            return .smsOrSecondFactor
+        }
+        if identifiers.contains("slider") || identifiers.contains("slidecaptcha")
+            || text.contains("滑块") || text.contains("拼图验证") { return .slider }
+        if identifiers.contains("captcha") || text.contains("验证码") || text.contains("captcha") {
+            return .imageCaptcha
+        }
+        if text.contains("扫码验证") || text.contains("身份核验") { return .interactiveWeb(url: url) }
+        return nil
+    }
+
+    private func verify(_ challenge: LoginChallenge, at url: URL) async throws {
+        try Task.checkCancellation()
+        guard SchoolEndpoints.allowed(url), url.host == SchoolEndpoints.authHost else {
+            throw SchoolSyncError.unsupportedPortalResponse
+        }
+        let response = try await client.verification.handle(challenge, at: url, cookies: jar.cookies)
+        try Task.checkCancellation()
+        guard case .completed(let cookies, let tokens) = response else { throw SchoolSyncError.challengeCancelled }
+        try jar.merge(cookies)
+        if !tokens.isEmpty {
+            guard tokens.count == 1, let ticket = tokens["ticket"] else { throw SchoolSyncError.unsupportedPortalResponse }
+            let callback = SchoolEndpoints.service.appending(queryItems: [URLQueryItem(name: "ticket", value: ticket)])
+            guard SchoolEndpoints.isCallback(callback) else { throw SchoolSyncError.unsupportedPortalResponse }
+            try await finish(try await request(callback), at: callback, canPrompt: false)
+        } else if jar.hasSession(for: SchoolEndpoints.probe) {
+            try await probe()
+        } else {
+            guard !cookies.isEmpty else { throw SchoolSyncError.challengeRequired }
+            let login = SchoolEndpoints.login
+            try await finish(try await request(login), at: login, canPrompt: false)
+        }
+    }
+
+    private func finish(_ initial: SchoolHTTPResponse, at page: URL, canPrompt: Bool = true) async throws {
+        var response = initial
+        var current = page
+        for _ in 0..<10 {
+            if response.status == 200 {
+                if current.host == SchoolEndpoints.academicHost {
+                    try await probe()
+                    return
+                }
+                let document = try PortalHTML.parse(response.text())
+                let message = document.text.lowercased()
+                if message.range(of: #"(?:密码|用户名|账号|帐号).{0,12}(?:错误|不正确|不存在|有误|不匹配|过期)|invalid credentials|incorrect password|已锁定|已冻结"#,
+                                 options: .regularExpression) != nil {
+                    throw SchoolSyncError.invalidCredentials
+                }
+                guard canPrompt else { throw SchoolSyncError.challengeRequired }
+                let challenge = Self.challenge(document, at: current) ?? .interactiveWeb(url: current)
+                try await verify(challenge, at: current)
+                return
+            }
+            guard let location = response.header("Location"),
+                  let next = URL(string: location, relativeTo: current)?.absoluteURL,
+                  SchoolEndpoints.allowed(next) else { throw SchoolSyncError.unsupportedPortalResponse }
+            if current.host == SchoolEndpoints.authHost {
+                if next.host == SchoolEndpoints.academicHost {
+                    guard SchoolEndpoints.isCallback(next) else { throw SchoolSyncError.unsupportedPortalResponse }
+                } else if next.path.contains("/reAuthCheck/") {
+                    guard canPrompt else { throw SchoolSyncError.challengeRequired }
+                    try await verify(.smsOrSecondFactor, at: next)
+                    return
+                }
+            } else if next.host != SchoolEndpoints.academicHost {
+                throw SchoolSyncError.sessionExpired
+            }
+            // Never replay a POST body across a redirect, including 307/308.
+            current = next
+            response = try await request(next, authenticating: next.host == SchoolEndpoints.authHost)
+        }
+        throw SchoolSyncError.unsupportedPortalResponse
+    }
+
+    private func probe() async throws {
+        let url = SchoolEndpoints.probe
+        guard jar.hasSession(for: url) else { throw SchoolSyncError.sessionExpired }
+        let check = try await request(url)
+        guard check.status == 200, try check.text().trimmed.isEmpty, jar.hasSession(for: url) else {
+            throw SchoolSyncError.sessionExpired
+        }
+    }
+}

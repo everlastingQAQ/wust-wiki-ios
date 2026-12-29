@@ -2,6 +2,11 @@ name: Deliver
 "on":
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: macOS runner
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26]
       channel:
         description: Distribution channel
         type: choice
@@ -16,7 +21,7 @@ concurrency:
 jobs:
   unsigned:
     if: inputs.channel == 'unsigned'
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +40,7 @@ jobs:
 
   testflight:
     if: inputs.channel == 'testflight'
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     steps:
       - name: Check trusted branch and required credentials
         env:

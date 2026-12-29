@@ -85,7 +85,7 @@ struct WeekGridView: View {
                         .font(.caption2)
                         .accessibilityHidden(true)
                 }
-                Text(course.name)
+                Text((course.source == .schoolSynced ? "教务 · " : "") + course.name)
                     .font(.caption.weight(.semibold))
                     .lineLimit(height > rowHeight ? 4 : 2)
                     .layoutPriority(1)
@@ -101,7 +101,7 @@ struct WeekGridView: View {
         }
         .buttonStyle(.plain)
         .padding(2)
-        .accessibilityLabel(Text("\(course.dayTitle)，\(course.sectionsText)，\(course.name)，\(course.location)\(conflict)"))
+        .accessibilityLabel(Text("\(course.dayTitle)，\(course.sectionsText)，\(course.name)，\(course.sourceTitle)，\(course.location)\(conflict)"))
         .accessibilityHint("查看课程详情")
         .accessibilityIdentifier("schedule.tile.\(course.day).\(course.startSection).\(lesson.column)")
     }

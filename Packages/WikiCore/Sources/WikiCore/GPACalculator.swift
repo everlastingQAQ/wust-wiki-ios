@@ -21,7 +21,8 @@ public enum GPACalculator {
             case .retake: .retake
             case .makeup: .makeup
             }
-            return Attempt(code: entry.code, term: entry.term, credit: entry.credit, point: entry.point, kind: kind)
+            return Attempt(code: entry.code, term: entry.term, credit: entry.credit, point: entry.point,
+                           replacementTerm: entry.replacementTerm, kind: kind)
         }
         return Summary(allAttempts: calculate(attempts, policy: .allAttempts),
                        latestAttempt: calculate(attempts, policy: .latestAttempt), skipped: skipped)

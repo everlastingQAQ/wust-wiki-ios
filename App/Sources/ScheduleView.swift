@@ -1,4 +1,5 @@
 import SwiftUI
+import SchoolSession
 import WikiContract
 import WikiCore
 
@@ -8,6 +9,7 @@ struct ScheduleView: View {
     @State private var previewWeek: Int?
     @State private var mode = Mode.grid
     @State private var route: ScheduleRoute?
+    @State private var login = false
     @Environment(\.dynamicTypeSize) private var size
 
     private enum Mode: Hashable { case grid, list }
@@ -55,6 +57,7 @@ struct ScheduleView: View {
             }
         }
         .scheduleSheets($route, store: store, campus: campus)
+        .sheet(isPresented: $login) { SchoolLoginSheet(store: store, campus: campus) }
         .onChange(of: store.termId) { previewWeek = nil }
         .onChange(of: store.teachingWeek) { old, _ in
             if old.number == nil || previewWeek == old.number { previewWeek = nil }
@@ -63,6 +66,11 @@ struct ScheduleView: View {
 
     @ViewBuilder private func content(width: CGFloat) -> some View {
         let courses = store.courses
+        if store.school.busy {
+            Section { ProgressView("正在处理教务数据") }
+        } else if let failure = store.school.failure, store.school.state != .signedOut {
+            Section { Label(failure.schoolMessage, systemImage: "exclamationmark.triangle").font(.subheadline) }
+        }
         if store.teachingWeek.number == nil {
             Section { TermNotice(week: store.teachingWeek) { route = .terms } }
         }
@@ -155,10 +163,19 @@ struct ScheduleView: View {
 
     private var actions: some View {
         Menu {
+            Button {
+                if store.school.scope == nil {
+                    login = true
+                } else {
+                    Task { await store.refreshSchoolTimetable(termId: store.termId, campus: campus) }
+                }
+            } label: { Label("同步教务课表", systemImage: "arrow.triangle.2.circlepath") }
+                .disabled(store.school.busy)
+                .accessibilityIdentifier("schedule.schoolSync")
             Button { route = .importSchedule } label: { Label("导入课表", systemImage: "square.and.arrow.down") }
                 .disabled(blocked)
             Button { route = .exportSchedule } label: { Label("导出课表", systemImage: "square.and.arrow.up") }
-                .disabled(blocked || store.courses.isEmpty)
+                .disabled(blocked || store.manualCourses.isEmpty)
             Button { route = .terms } label: { Label("设置第 1 周", systemImage: "calendar") }
                 .disabled(blocked)
             Picker("切换校区", selection: $campus) {

@@ -2,6 +2,13 @@ name: Checks
 "on":
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS runner
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26]
 permissions: { contents: read }
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.sha }}
@@ -20,12 +27,13 @@ jobs:
         with:
           swift-version: "6.1.2"
       - run: swift --version
-      - run: swift test --package-path Packages/WikiContract
-      - run: swift test --package-path Packages/WikiCore
+      - run: swift test --package-path Packages/WikiContract -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
+      - run: swift test --package-path Packages/WikiCore -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
+      - run: swift test --package-path Packages/SchoolSession -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
 
   macos:
     needs: linux
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:

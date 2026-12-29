@@ -1,6 +1,17 @@
 {
   "repository": "jiangescn/wust-wiki",
   "commit": "9abbafe4e2d61096ae754786832a3f91d164d448",
+  "protocolReferenceOnly": {
+    "commit": "9abbafe4e2d61096ae754786832a3f91d164d448",
+    "sha256": {
+      "mobile/lib/foundation/academic_parsers.dart": "fd3b9966bdc28bdb0a439f9f5d61d022569b14650571e0487afbcdc2b506a10b",
+      "mobile/lib/foundation/academic_queries.dart": "d8e3942a200c6abb7041c89e7b8f56f8cd86069ffcfa03ab2a9dd84a13d418d6",
+      "mobile/lib/foundation/auth.dart": "a3665fc5f3c84423cc2d013c196fe9f2e6a1abb4650facbeaec5e5d99c97f28a",
+      "mobile/lib/foundation/auth_response.dart": "be5ccc3a3a522fca9a93d1f9e70e23816e0cca550b71fed7545f469ef9b8cd74",
+      "mobile/lib/foundation/client.dart": "eb2afa1213911bcdc0f54849848a96379aa92a0a1e067f45396d1c1e89d908b5",
+      "mobile/lib/foundation/transport.dart": "d5877f44a540f5d830745d70c8540221a027bdce91d6d48e0f52867183e53922"
+    }
+  },
   "files": {
     "mobile/assets/native.json": {
       "bytes": 695335,

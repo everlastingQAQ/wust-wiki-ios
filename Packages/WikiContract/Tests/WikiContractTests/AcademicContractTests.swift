@@ -3,6 +3,19 @@ import WikiContract
 import XCTest
 
 final class AcademicContractTests: XCTestCase {
+    func testSyncedSourceAndLegacyGradeCompatibility() throws {
+        let row = try LocalCourse(name: "合成课程", day: 2, startSection: 1, endSection: 2,
+                                  weeksRaw: "待定", parsedWeeks: nil, campus: .qingshan,
+                                  termId: "2026-2027-1", source: .schoolSynced)
+        let decoded = try JSONDecoder().decode(LocalCourse.self, from: JSONEncoder().encode(row))
+        XCTAssertEqual(decoded.source, .schoolSynced)
+        XCTAssertTrue(decoded.needsConfirmation)
+        let grade = LocalGradeEntry(term: "2026-2027-1", code: "EX", name: "示例", credit: "1", point: "2")
+        let legacy = try JSONEncoder().encode(grade)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("replacementTerm"))
+        XCTAssertEqual(try JSONDecoder().decode(LocalGradeEntry.self, from: legacy), grade)
+    }
+
     private let stamp = "2026-09-07T01:00:00Z"
     private let term = "2026-2027-1"
 

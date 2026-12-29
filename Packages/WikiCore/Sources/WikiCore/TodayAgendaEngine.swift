@@ -41,8 +41,9 @@ public struct TodayAgenda: Sendable {
 
 public enum TodayAgendaEngine {
     public static func agenda(now: Date, document: TermsDocument?, termId: String, overrides: [UserTermOverride] = [],
-                              courses: [LocalCourse], campusTimes: [[String]]) -> TodayAgenda {
-        let week = TeachingWeekCalculator.calculate(now: now, document: document, termId: termId, overrides: overrides)
+                              syncedTerms: [TermDefinition] = [], courses: [LocalCourse], campusTimes: [[String]]) -> TodayAgenda {
+        let week = TeachingWeekCalculator.calculate(now: now, document: document, termId: termId,
+                                                     overrides: overrides, syncedTerms: syncedTerms)
         let day = CampusCalendar.weekday(now)
         let selected = courses.filter { $0.termId == termId }
         let lessons = week.number.map {

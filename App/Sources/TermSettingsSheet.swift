@@ -1,4 +1,5 @@
 import SwiftUI
+import SchoolSession
 import WikiContract
 import WikiCore
 
@@ -21,8 +22,9 @@ struct TermSettingsSheet: View {
 
     private static func suggestedMonday(_ store: AppStore, term: String) -> Date {
         let saved = store.local.terms.override(for: term)?.week1Monday
+        let school = store.school.terms.first { $0.id == term }?.week1Monday
         let bundled = store.terms?.terms.first { $0.id == term }?.week1Monday
-        return CampusCalendar.monday(containing: CampusCalendar.date(saved ?? bundled) ?? store.now)
+        return CampusCalendar.monday(containing: CampusCalendar.date(saved ?? school ?? bundled) ?? store.now)
     }
 
     private var preview: TeachingWeek {
@@ -30,7 +32,8 @@ struct TermSettingsSheet: View {
                                         updatedAtISO8601: ISO8601DateFormatter().string(from: store.now))
         var overrides = store.local.terms.overrides.filter { $0.termId != term }
         if custom { overrides.append(override) }
-        return TeachingWeekCalculator.calculate(now: store.now, document: store.terms, termId: term, overrides: overrides)
+        return TeachingWeekCalculator.calculate(now: store.now, document: store.terms, termId: term,
+                                                overrides: overrides, syncedTerms: store.school.terms.map(\.definition))
     }
 
     var body: some View {
@@ -60,6 +63,8 @@ struct TermSettingsSheet: View {
                         .accessibilityIdentifier("term.monday")
                         Text("第 1 周从 \(CampusCalendar.dayString(monday)) 周一开始")
                             .font(.subheadline).foregroundStyle(.secondary)
+                    } else if let date = store.school.terms.first(where: { $0.id == term })?.week1Monday {
+                        Text("教务同步的第 1 周周一为 \(date)").font(.subheadline)
                     } else if let baseline = store.terms?.terms.first(where: { $0.id == term }),
                               baseline.confirmed, let date = baseline.week1Monday {
                         Text("校历第 1 周周一为 \(date)").font(.subheadline)

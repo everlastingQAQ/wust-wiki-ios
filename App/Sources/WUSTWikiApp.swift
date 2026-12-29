@@ -16,7 +16,7 @@ struct WUSTWikiApp: App {
             return args[index + 1]
         }
         let date = option("-uiTestFixedDate").flatMap { ISO8601DateFormatter().date(from: $0) }
-        store = AppStore(now: date ?? Date(), isUITest: date != nil)
+        store = AppStore(now: date ?? Date(), isUITest: date != nil || args.contains("-uiTestSeedSchoolSync"))
         switch option("-uiTestTheme") {
         case "light": theme = .light
         case "dark": theme = .dark
@@ -44,10 +44,12 @@ struct WUSTWikiApp: App {
                 .task {
                     guard !store.localReady else { return }
                     await store.loadLocalData()
+                    if !store.isUITest { await store.restoreSchool() }
                     #if DEBUG
                     let args = ProcessInfo.processInfo.arguments
                     store.seedUITestData(schedule: args.contains("-uiTestSeedSampleSchedule"),
                                          grades: args.contains("-uiTestSeedSampleGrades"))
+                    if args.contains("-uiTestSeedSchoolSync") { store.seedSchoolSync() }
                     #endif
                     await store.logLaunch()
                 }
@@ -84,6 +86,7 @@ private struct RootView: View {
                 ProgressView("正在读取本机数据")
             }
         }
+        .schoolPrivacyShield()
         .task(id: scenePhase) {
             guard scenePhase == .active, !store.isUITest else { return }
             while !Task.isCancelled {

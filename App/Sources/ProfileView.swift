@@ -1,4 +1,5 @@
 import SwiftUI
+import SchoolSession
 import WikiContract
 import WikiCore
 
@@ -15,9 +16,10 @@ struct ProfileView: View {
 
     var body: some View {
         List {
+            SchoolAccountView(store: store, campus: campus)
             Section {
                 NavigationLink(value: Route.gpa) {
-                    DirectoryRow(title: "绩点试算", subtitle: "全部尝试与重修覆盖 · \(store.grades.count) 条成绩",
+                    DirectoryRow(title: "绩点试算", subtitle: "手动 \(store.grades.count) 条 · 教务 \(store.school.grades?.entries.count ?? 0) 条",
                                  symbol: "chart.bar.fill", tint: .indigo)
                 }
                 .accessibilityIdentifier("profile.gpa")
@@ -69,7 +71,7 @@ struct ProfileView: View {
                     .accessibilityIdentifier("settings.about")
             }
             Section("隐私") {
-                Text("课表、成绩和教学周仅保存在本机，不同步到云端。无需学校账号。导出课表会包含教师、地点和备注，请核对后再分享。")
+                Text("手动课表和绩点无需登录。教务同步由本机直连学校，应用不保存密码。同步成绩只留在内存。导出只包含手动和导入的课程，分享前请核对教师、地点和备注。")
                 Text("手册与搜索在本机运行，培养方案按需下载。食堂仅匿名读取，不跟踪用户。诊断仅保留在内存中，不含课表和成绩，由你主动复制或分享。")
                     .accessibilityIdentifier("settings.privacy")
             }

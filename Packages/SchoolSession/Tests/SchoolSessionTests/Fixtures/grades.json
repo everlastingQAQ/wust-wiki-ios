@@ -1,0 +1,7 @@
+{
+  "provider": "wust-local",
+  "courses": [
+    {"name":"示例写作","code":"EX1","term":"2026-2027-1","credit":2.5,"point":3,"score":80,"attempt":"正常考试"},
+    {"name":"示例训练","code":"EX2","term":"2025-2026-2","credit":"1","point":"","score":"通过","attempt":"正常考试"}
+  ]
+}

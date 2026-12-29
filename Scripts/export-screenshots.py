@@ -8,7 +8,7 @@ import tempfile
 
 NAMES = ("today-light-standard", "today-dark-standard", "today-light-ax3",
          "schedule-light-standard", "schedule-dark-standard", "gpa-light-standard",
-         "campus-light-standard", "profile-light-standard")
+         "campus-light-standard", "profile-light-standard", "school-sync-light-standard")
 
 # Keep the existing M1 regression captures when they are present in the result bundle.
 EXTRA_NAMES = ("campus-dark-standard", "guide-light-standard", "curricula-light-standard",
