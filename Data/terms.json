@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "timeZone": "Asia/Shanghai",
+  "terms": [
+    {"id":"2026-2027-1","week1Monday":"2026-08-31","endExclusive":null,"confirmed":false,"source":"9abbafe app/utils/schedule.ts"},
+    {"id":"2026-2027-2","week1Monday":null,"endExclusive":null,"confirmed":false,"source":null}
+  ]
+}

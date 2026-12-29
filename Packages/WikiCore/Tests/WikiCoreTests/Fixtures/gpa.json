@@ -1,0 +1,15 @@
+{
+  "attempts": [
+    {"code":"X","term":"2026-2027-1","credit":"2","point":"2.5","kind":"regular"},
+    {"code":"X","term":"2026-2027-1","credit":"2","point":"3.5","kind":"retake"},
+    {"code":"Y","term":"2026-2027-1","credit":"1","point":"2.0","kind":"regular"},
+    {"code":"Z","term":"2026-2027-1","credit":"0","point":"3","kind":"regular"},
+    {"code":"Q","term":"2026-2027-1","credit":"2","point":"合格","kind":"regular"}
+  ],
+  "allAttempts":{"credits":5,"gpa":2.8,"skipped":2},
+  "latestAttempt":{"credits":3,"gpa":3.0,"skipped":2},
+  "ambiguous":[
+    {"code":"X","term":"2026-2027-1","credit":"2","point":"2.5","kind":"regular"},
+    {"code":"X","term":"2026-2027-1","credit":"2","point":"3.5","kind":"regular"}
+  ]
+}

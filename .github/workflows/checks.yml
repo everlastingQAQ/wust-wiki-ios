@@ -1,0 +1,77 @@
+name: Checks
+"on":
+  push:
+  pull_request:
+permissions: { contents: read }
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check commit range
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: Scripts/check-commit-trailers.sh "$BASE" "$HEAD_SHA"
+      - run: python3 -m pip install PyYAML==6.0.3 Pillow==11.3.0
+      - run: python3 Scripts/validate-repo.py
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.1.2"
+      - run: swift --version
+      - run: swift test --package-path Packages/WikiContract
+      - run: swift test --package-path Packages/WikiCore
+
+  macos:
+    needs: linux
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: Scripts/generate-project.sh
+      - name: Test on an available iPhone
+        run: |
+          set -euo pipefail
+          device=$(Scripts/select-simulator.py)
+          echo "Simulator $device"
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -project WUSTWiki.xcodeproj -scheme WUSTWiki -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/simulator \
+            -parallel-testing-enabled NO -resultBundlePath Tests.xcresult \
+            WIKI_COMMIT="$(git rev-parse --short=7 HEAD)"
+      - name: Export PNG attachments
+        if: always()
+        run: Scripts/export-screenshots.py Tests.xcresult out/screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: out/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xcresult
+          path: Tests.xcresult
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build Preview and package device IPA
+        run: Scripts/build-unsigned.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WUSTWiki-unsigned
+          path: |
+            out/WUSTWiki-unsigned.ipa
+            out/WUSTWiki-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 7

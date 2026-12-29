@@ -1,0 +1,79 @@
+import Foundation
+
+public enum GPACalculator {
+    public enum Policy: Sendable { case allAttempts, latestAttempt }
+    public enum Kind: String, Codable, Sendable { case regular, retake, makeup, resit }
+
+    public struct Attempt: Codable, Sendable {
+        public let code, term, credit, point: String
+        public let replacementTerm: String?
+        public let kind: Kind
+
+        public init(code: String, term: String, credit: String, point: String,
+                    replacementTerm: String? = nil, kind: Kind = .regular) {
+            self.code = code
+            self.term = term
+            self.credit = credit
+            self.point = point
+            self.replacementTerm = replacementTerm
+            self.kind = kind
+        }
+
+        fileprivate var effectiveTerm: String {
+            let value = replacementTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.allSatisfy { "-/—".contains($0) } ? term : value
+        }
+    }
+
+    public struct Result: Sendable {
+        public let gpa, credits: Decimal
+        public let count, skipped: Int
+    }
+
+    private struct Grade {
+        let attempt: Attempt
+        let credit, point: Decimal
+    }
+
+    private static func number(_ raw: String) -> Decimal? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), value.utf8.count <= 18,
+              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        return Decimal(string: value, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    public static func calculate(_ attempts: [Attempt], policy: Policy) -> Result? {
+        let valid = attempts.compactMap { row -> Grade? in
+            guard let credit = number(row.credit), credit > 0, let point = number(row.point) else { return nil }
+            return Grade(attempt: row, credit: credit, point: point)
+        }
+        var selected: [Grade] = []
+        switch policy {
+        case .allAttempts:
+            selected = valid
+        case .latestAttempt:
+            let groups = Dictionary(grouping: valid) { $0.attempt.code.trimmingCharacters(in: .whitespacesAndNewlines) }
+            for code in groups.keys.sorted() {
+                guard let rows = groups[code] else { continue }
+                if code.isEmpty || rows.count == 1 {
+                    selected.append(contentsOf: rows)
+                    continue
+                }
+                let terms = rows.map { $0.attempt.effectiveTerm }
+                guard terms.allSatisfy({ $0.wholeMatch(of: /[0-9]{4}-[0-9]{4}-[1-2]/) != nil }),
+                      let latest = terms.max() else { return nil }
+                let sameTerm = rows.filter { $0.attempt.effectiveTerm == latest }
+                let replacements = sameTerm.filter { $0.attempt.kind != .regular }
+                let choices = replacements.isEmpty ? sameTerm : replacements
+                guard let grade = choices.first,
+                      choices.allSatisfy({ $0.point == grade.point && $0.credit == grade.credit }) else { return nil }
+                selected.append(grade)
+            }
+        }
+        let credits = selected.reduce(Decimal.zero) { $0 + $1.credit }
+        guard credits > 0 else { return nil }
+        let weighted = selected.reduce(Decimal.zero) { $0 + $1.credit * $1.point }
+        return Result(gpa: weighted / credits, credits: credits, count: selected.count, skipped: attempts.count - valid.count)
+    }
+}

@@ -1,0 +1,22 @@
+{
+  "repository": "jiangescn/wust-wiki",
+  "commit": "9abbafe4e2d61096ae754786832a3f91d164d448",
+  "files": {
+    "mobile/assets/native.json": {
+      "bytes": 695335,
+      "sha256": "fd11aa02b6f598b52b7fc336ef86a78a97a4aa945f3e4e0eeef111cbebe10444"
+    },
+    "docs/curricula-public-manifest.json": {
+      "bytes": 104718,
+      "sha256": "b5d955d24c4b22cdec1d5a499b8a1ee844fc674c5d35926b0a9c3e851ea9491a"
+    },
+    "app/data/coder/blog.json": {
+      "bytes": 3529,
+      "sha256": "b6d8a8456ac4bfa022b58bc801a5694917559a293d1fd07da0ad518f312b5408"
+    },
+    "app/data/coder/labs.json": {
+      "bytes": 5052,
+      "sha256": "c438a4bdfd97e3f6c06d17b2a112e143edb2ade08ad4bd0db94856f2e995b8c3"
+    }
+  }
+}

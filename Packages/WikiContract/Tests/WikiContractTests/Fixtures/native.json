@@ -1,0 +1,17 @@
+{
+  "times": {"huangjiahu":[["08:20","09:05"]]},
+  "articles": {"/sample":{"title":"示例","unlisted":true},"/empty":{"title":"预览","unlisted":null}},
+  "homeEntries": [{"title":"示例","icon":"","description":"","to":"/sample","pending":true}],
+  "places": [{"id":"demo","name":"示例","category":"","area":"","source":"","label":null,"coordinates":[114,30],"zoom":12}],
+  "navigation": [{"id":"demo","title":"示例","links":[{"title":"入口","icon":"","description":"","url":"/sample","note":null}]}],
+  "curricula": {
+    "checked":"2026-10-02",
+    "records":[{"id":"demo","level":"","college":"","program":"","status":"","note":"","sources":[],
+      "documents":[{"url":"","format":"","title":"","version":"","provenance":"","note":"","sources":[],"page":null}]}],
+    "collections":[{"url":"","format":"","title":"","version":"","note":"","sources":[],
+      "schemes":[{"program":"示例","printedPage":1,"pdfPage":2}]}]
+  },
+  "contests": {"2025":[{"id":1,"pdfPage":2,"printedPage":1,"name":"","level":"","host":"","organizers":[],"ranked":false,"audience":null}]},
+  "shortcuts": [],
+  "navigationIcons": {"categoryIcons":{},"assets":{}}
+}

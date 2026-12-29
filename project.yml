@@ -1,0 +1,92 @@
+name: WUSTWiki
+options:
+  bundleIdPrefix: xin.everlasting
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  developmentLanguage: zh-Hans
+packages:
+  WikiContract:
+    path: Packages/WikiContract
+  WikiCore:
+    path: Packages/WikiCore
+configs:
+  Debug: debug
+  Preview: release
+  Release: release
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.0"
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG PREVIEW_DIAGNOSTICS"
+      ENABLE_TESTABILITY: YES
+    Preview:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PREVIEW_DIAGNOSTICS"
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+targets:
+  WUSTWiki:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - path: App/Resources
+        buildPhase: resources
+      - path: Data/terms.json
+        buildPhase: resources
+    dependencies:
+      - package: WikiContract
+      - package: WikiCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xin.everlasting.wustwiki.preview
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: 武科大 Wiki
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_WikiCommit: "$(WIKI_COMMIT)"
+        WIKI_COMMIT: unknown
+      configs:
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: xin.everlasting.wustwiki
+  AppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/AppTests]
+    dependencies:
+      - target: WUSTWiki
+      - package: WikiCore
+      - package: WikiContract
+  AppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/AppUITests]
+    dependencies:
+      - target: WUSTWiki
+    settings:
+      TEST_TARGET_NAME: WUSTWiki
+schemes:
+  WUSTWiki:
+    build:
+      targets:
+        WUSTWiki: all
+        AppTests: [test]
+        AppUITests: [test]
+    run:
+      config: Debug
+    analyze:
+      config: Debug
+    profile:
+      config: Release
+    test:
+      config: Debug
+      targets: [AppTests, AppUITests]
+    archive:
+      config: Release
