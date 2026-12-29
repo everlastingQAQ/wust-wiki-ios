@@ -7,10 +7,12 @@ import sys
 import tempfile
 
 NAMES = ("today-light-standard", "today-dark-standard", "today-light-ax3",
-         "campus-light-standard", "campus-dark-standard",
-         "guide-light-standard", "curricula-light-standard",
-         "contests-2025-light-standard", "contests-2024-light-standard",
-         "settings-light-standard", "diagnostics-light-standard")
+         "schedule-light-standard", "schedule-dark-standard", "gpa-light-standard",
+         "campus-light-standard", "profile-light-standard")
+
+# Keep the existing M1 regression captures when they are present in the result bundle.
+EXTRA_NAMES = ("campus-dark-standard", "guide-light-standard", "curricula-light-standard",
+               "contests-2025-light-standard", "contests-2024-light-standard", "diagnostics-light-standard")
 
 
 def export(source, output):
@@ -27,7 +29,7 @@ def export(source, output):
                 filename = attachment["exportedFileName"]
                 label = (attachment.get("suggestedHumanReadableName") or "") + " " + filename
                 file = folder / Path(filename).name
-                for name in NAMES:
+                for name in NAMES + EXTRA_NAMES:
                     if not re.search(rf"(?<![\w-]){re.escape(name)}(?![a-zA-Z0-9-])", label):
                         continue
                     target = output / (name + ".png")

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run from a checkout with Python 3, Pillow and PyYAML installed."""
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,18 @@ def validate():
               *Path("App/Resources").rglob("*.json")]
     for path in inputs:
         json.loads(path.read_text(encoding="utf-8"))
+    calendar = json.loads(Path("Data/terms.json").read_text(encoding="utf-8"))
+    require(calendar["schemaVersion"] == 1 and calendar["timeZone"] == "Asia/Shanghai", "Teaching calendar")
+    terms = calendar["terms"]
+    require(terms and len({term["id"] for term in terms}) == len(terms), "Missing or duplicate terms")
+    for term in terms:
+        require(re.fullmatch(r"[0-9]{4}-[0-9]{4}-[12]", term["id"]), "Invalid term ID")
+        start = date.fromisoformat(term["week1Monday"]) if term["week1Monday"] else None
+        end = date.fromisoformat(term["endExclusive"]) if term["endExclusive"] else None
+        require(type(term["confirmed"]) is bool and (not term["confirmed"] or start), "Missing confirmed Monday")
+        require(not start or start.weekday() == 0, "Week 1 must start on Monday")
+        require(not end or (start and end > start), "Invalid term boundary")
+
     lock = load_lock()
     require(all(p.is_file() and not p.is_symlink() for p in BUNDLE.iterdir()), "Unexpected data resource")
     files = {p.name: p.read_bytes() for p in BUNDLE.iterdir()}
@@ -40,10 +53,18 @@ def validate():
         require(set(imports) <= allowed, f"Non-portable import in {path}")
 
     project = yaml.safe_load(Path("project.yml").read_text())
+    settings = project["settings"]["base"]
+    require(settings["SWIFT_VERSION"] == "6.0" and settings["SWIFT_STRICT_CONCURRENCY"] == "complete",
+            "Swift 6 complete concurrency checking")
+    require(settings["IPHONEOS_DEPLOYMENT_TARGET"] == project["options"]["deploymentTarget"]["iOS"] == "17.0",
+            "iOS 17 deployment target")
     require(set(project["configs"]) == {"Debug", "Preview", "Release"}, "Build configurations")
     require(set(project["targets"]) == {"WUSTWiki", "AppTests", "AppUITests"}, "Targets")
     require({"path": "App/Resources/Data", "type": "folder", "buildPhase": "resources"}
             in project["targets"]["WUSTWiki"]["sources"], "Missing campus data folder reference")
+    sources = project["targets"]["WUSTWiki"]["sources"]
+    require("App/Sources" in sources and {"path": "Data/terms.json", "buildPhase": "resources"} in sources,
+            "Missing app sources or bundled teaching calendar")
     for target in project["targets"].values():
         for source in target["sources"]:
             path = source if isinstance(source, str) else source["path"]

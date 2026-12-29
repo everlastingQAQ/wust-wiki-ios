@@ -1,7 +1,41 @@
 import Foundation
+import WikiContract
 
 public enum GPACalculator {
     public enum Policy: Sendable { case allAttempts, latestAttempt }
+    public enum SkipReason: Equatable, Sendable { case invalidCredit, invalidPoint, invalidCreditAndPoint }
+
+    public struct Summary: Sendable {
+        public let allAttempts, latestAttempt: Result?
+        public let skipped: [UUID: SkipReason]
+    }
+
+    public static func summarize(_ entries: [LocalGradeEntry]) -> Summary {
+        var skipped: [UUID: SkipReason] = [:]
+        let attempts = entries.map { entry in
+            if let reason = skipReason(credit: entry.credit, point: entry.point) {
+                skipped[entry.id] = reason
+            }
+            let kind: Kind = switch entry.attemptType {
+            case .regular: .regular
+            case .retake: .retake
+            case .makeup: .makeup
+            }
+            return Attempt(code: entry.code, term: entry.term, credit: entry.credit, point: entry.point, kind: kind)
+        }
+        return Summary(allAttempts: calculate(attempts, policy: .allAttempts),
+                       latestAttempt: calculate(attempts, policy: .latestAttempt), skipped: skipped)
+    }
+
+    public static func skipReason(credit: String, point: String) -> SkipReason? {
+        switch ((number(credit) ?? 0) > 0, number(point) != nil) {
+        case (true, true): nil
+        case (false, true): .invalidCredit
+        case (true, false): .invalidPoint
+        case (false, false): .invalidCreditAndPoint
+        }
+    }
+
     public enum Kind: String, Codable, Sendable { case regular, retake, makeup, resit }
 
     public struct Attempt: Codable, Sendable {
@@ -21,7 +55,7 @@ public enum GPACalculator {
 
         fileprivate var effectiveTerm: String {
             let value = replacementTerm?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return value.allSatisfy { "-/—".contains($0) } ? term : value
+            return value.allSatisfy { "-/—".contains($0) } ? term.trimmingCharacters(in: .whitespacesAndNewlines) : value
         }
     }
 

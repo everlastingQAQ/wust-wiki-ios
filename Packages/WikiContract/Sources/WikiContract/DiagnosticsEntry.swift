@@ -5,6 +5,7 @@ public struct DiagnosticsEntry: Codable, Sendable {
     public enum Action: String, Codable, Sendable {
         case launch, loadTerms, renderSample, openSettings
         case loadBundle, search, downloadCurriculum, verifyCurriculum, fetchFood
+        case loadLocalData, saveCourse, importSchedule, undoImport, exportSchedule, saveGrade, updateTermOverride
     }
     public enum Outcome: String, Codable, Sendable, CaseIterable { case success, pending, failure }
 

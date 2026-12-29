@@ -82,7 +82,6 @@ final class CoreTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testDiagnostics() async throws {
         let ring = DiagnosticsRingBuffer()
         let token = "FAKE_TOKEN_123"

@@ -1,104 +1,186 @@
 import SwiftUI
+import WikiContract
 import WikiCore
 
 struct TodayView: View {
     let store: AppStore
     let campus: Campus
+    @State private var route: ScheduleRoute?
     @Environment(\.dynamicTypeSize) private var size
 
-    private var flow: AnyLayout {
-        size.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 12))
-    }
-
-    private var weekTitle: String {
-        switch store.teachingWeek {
-        case .unconfirmed: "教学周待确认"
-        case .beforeTerm: "学期尚未开始"
-        case .outOfRange: "暂无可用校历"
-        case .week(let week): "第 \(week) 教学周"
-        }
-    }
-
-    private var day: String {
+    private var dateTitle: String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.calendar = CampusCalendar.calendar
+        formatter.timeZone = CampusCalendar.calendar.timeZone
         formatter.dateFormat = "M月d日 EEEE"
         return formatter.string(from: store.now)
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("学生维护 · 非学校官方应用")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("today.disclaimer")
-                flow {
-                    Text(day).font(.title2.bold()).accessibilityIdentifier("today.date")
-                    Label(campus.title, systemImage: "mappin.and.ellipse")
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(campus.title))
-                        .accessibilityIdentifier("today.campus")
+        let agenda = store.agenda(campus: campus)
+        List {
+            Section {
+                header(agenda.teachingWeek)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            }
+            if store.local.problems[.courses] != nil || store.local.problems[.terms] != nil {
+                Section {
+                    Label("本机课表暂时无法读取。请在“我的”中查看数据状态。", systemImage: "exclamationmark.triangle")
                 }
-                flow {
-                    Label("离线可用", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .accessibilityIdentifier("today.offline")
-                    Label(weekTitle, systemImage: "calendar.badge.clock")
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(weekTitle))
-                        .accessibilityIdentifier("today.week")
+            } else {
+                if agenda.teachingWeek.number == nil {
+                    Section { TermNotice(week: agenda.teachingWeek) { route = .terms } }
                 }
-                .font(.subheadline.weight(.medium))
-                .padding(12)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
-
-                Text("示例课表").font(.headline).accessibilityIdentifier("today.schedule")
-                let courses = store.sampleCourses(for: campus)
-                let columns = ScheduleParser.conflictColumnCounts(for: courses.map { ($0.startSection, $0.endSection) })
-                ForEach(courses.indices, id: \.self) { index in
-                    let course = courses[index]
-                    flow {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("第 \(course.startSection)–\(course.endSection) 节")
-                                .font(.subheadline.bold()).foregroundStyle(.tint)
-                            if let time = store.period(for: course) {
-                                Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                if store.courses.isEmpty {
+                    Section { EmptySchedule(store: store, campus: campus, route: $route) }
+                } else {
+                    if let lesson = agenda.nextOrCurrentLesson {
+                        Section {
+                            Button { route = .detail(lesson.course) } label: {
+                                LessonHighlight(lesson: lesson)
                             }
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(course.name).font(.headline)
-                            Text(course.location).foregroundStyle(.secondary)
-                            if columns[index] > 1 {
-                                Label("时间冲突 · \(columns[index]) 门", systemImage: "clock.badge.exclamationmark")
-                                    .font(.footnote)
-                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("today.highlight")
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("today.course.\(index)")
+                    if agenda.teachingWeek.number != nil {
+                        todayList(agenda)
+                    }
+                    PendingCourses(courses: agenda.unconfirmedCourses, route: $route)
+                    if store.hasExamples { Section { ExampleScheduleNotice(store: store) } }
                 }
-                if let value = store.sampleGPA {
-                    Text("示例 GPA  \(value.formatted(.number.precision(.fractionLength(2))))")
-                        .font(.headline.monospacedDigit())
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                        .accessibilityIdentifier("today.gpa")
-                }
-                Text("课程和绩点均为虚构示例，供离线体验。").font(.footnote).foregroundStyle(.secondary)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            Section {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("课表离线可用", systemImage: "checkmark.circle")
+                        .accessibilityIdentifier("today.offline")
+                    Text("学生维护 · 非学校官方应用")
+                        .accessibilityIdentifier("today.disclaimer")
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(18)
         .navigationTitle("今日")
         .navigationBarTitleDisplayMode(.inline)
+        .scheduleSheets($route, store: store, campus: campus)
+    }
+
+    private func header(_ week: TeachingWeek) -> some View {
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
+                Text(dateTitle).font(.title2.bold())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("today.date")
+                Label(campus.title, systemImage: "mappin.and.ellipse")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(campus.title))
+                    .accessibilityIdentifier("today.campus")
+            }
+            Button { route = .terms } label: {
+                HStack(spacing: 6) {
+                    Text(week.title)
+                    Image(systemName: "chevron.down").font(.caption.bold())
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.11), in: Capsule())
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(Text(week.title))
+            .accessibilityHint("切换学期或设置第一周")
+            .accessibilityIdentifier("today.week")
+            .disabled(store.local.problems[.terms] != nil)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func todayList(_ agenda: TodayAgenda) -> some View {
+        Section {
+            if agenda.lessons.isEmpty {
+                Text(agenda.unconfirmedCourses.isEmpty ? "今天没有课程" : "今天暂无已确认的课程")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(agenda.lessons) { lesson in
+                    Button { route = .detail(lesson.course) } label: {
+                        CourseRow(course: lesson.course, lesson: lesson)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("today.course.\(lesson.course.startSection)")
+                }
+            }
+        } header: {
+            HStack {
+                Text("今日课程").accessibilityIdentifier("today.schedule")
+                Spacer()
+                if !agenda.lessons.isEmpty {
+                    Text("已结束 \(agenda.finishedLessons.count)/\(agenda.lessons.count)")
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+}
+
+private struct LessonHighlight: View {
+    let lesson: ScheduledLesson
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var status: (title: String, countdown: String) {
+        switch lesson.status {
+        case .inProgress(let minutes): ("正在上课", "还剩 \(minutes) 分钟")
+        case .upcoming(let minutes): ("下一节课", "\(minutes) 分钟后")
+        case .finished, .untimed: ("课程", lesson.course.sectionsText)
+        }
+    }
+
+    var body: some View {
+        let course = lesson.course
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        VStack(alignment: .leading, spacing: 12) {
+            layout {
+                Label(status.title, systemImage: "clock.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(status.countdown)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(course.color.opacity(0.15), in: Capsule())
+            }
+            Text(course.name).font(.title.bold())
+            if let time = lesson.clockRange {
+                Text(time).font(.title3.weight(.medium).monospacedDigit())
+            }
+            layout {
+                Label(course.location.isEmpty ? "地点待定" : course.location, systemImage: "mappin")
+                if !course.teacher.isEmpty { Label(course.teacher, systemImage: "person") }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            if lesson.hasConflict {
+                Label("时间冲突 · \(lesson.columnCount) 门", systemImage: "exclamationmark.triangle")
+                    .font(.footnote.weight(.medium))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import WikiContract
 
 public enum ScheduleParser {
     public static func parseWeeks(_ raw: String) -> [Int]? {
@@ -17,6 +18,15 @@ public enum ScheduleParser {
         let weeks = Set(ranges.joined()).sorted()
         guard let parity else { return weeks }
         return weeks.filter { $0 % 2 == parity }
+    }
+
+    /// The timetable only offers weeks 1–25. Never hide an out-of-window row as an empty result.
+    public static func teachingWeeks(_ raw: String) -> [Int]? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("第") { text.removeFirst() }
+        guard let weeks = parseWeeks(text), !weeks.isEmpty,
+              weeks.allSatisfy(LocalCourse.teachingWeeks.contains) else { return nil }
+        return weeks
     }
 
     public static func parseSections(_ raw: String) -> [[Int]]? {

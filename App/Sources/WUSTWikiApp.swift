@@ -41,7 +41,16 @@ struct WUSTWikiApp: App {
                 .transformEnvironment(\.dynamicTypeSize) { size in
                     if let typeSize { size = typeSize }
                 }
-                .task { await store.logLaunch() }
+                .task {
+                    guard !store.localReady else { return }
+                    await store.loadLocalData()
+                    #if DEBUG
+                    let args = ProcessInfo.processInfo.arguments
+                    store.seedUITestData(schedule: args.contains("-uiTestSeedSampleSchedule"),
+                                         grades: args.contains("-uiTestSeedSampleGrades"))
+                    #endif
+                    await store.logLaunch()
+                }
         }
     }
 }
@@ -50,6 +59,7 @@ private struct RootView: View {
     let store: AppStore
     @AppStorage("campus") private var savedCampus = Campus.huangjiahu.rawValue
     @State private var testCampus = Campus.huangjiahu
+    @Environment(\.scenePhase) private var scenePhase
 
     private var campus: Binding<Campus> {
         if store.isUITest { return $testCampus }
@@ -58,13 +68,29 @@ private struct RootView: View {
     }
 
     var body: some View {
-        TabView {
-            NavigationStack { TodayView(store: store, campus: campus.wrappedValue) }
-                .tabItem { Label("今日", systemImage: "calendar") }
-            NavigationStack { CampusView(store: store) }
-                .tabItem { Label("校园", systemImage: "building.columns") }
-            NavigationStack { SettingsView(store: store, campus: campus) }
-                .tabItem { Label("设置", systemImage: "gearshape") }
+        Group {
+            if store.localReady {
+                TabView {
+                    NavigationStack { TodayView(store: store, campus: campus.wrappedValue) }
+                        .tabItem { Label("今日", systemImage: "sun.max") }
+                    NavigationStack { ScheduleView(store: store, campus: campus) }
+                        .tabItem { Label("课表", systemImage: "calendar") }
+                    NavigationStack { CampusView(store: store) }
+                        .tabItem { Label("校园", systemImage: "building.columns") }
+                    NavigationStack { ProfileView(store: store, campus: campus) }
+                        .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                }
+            } else {
+                ProgressView("正在读取本机数据")
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !store.isUITest else { return }
+            while !Task.isCancelled {
+                store.updateClock()
+                let seconds = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            }
         }
     }
 }

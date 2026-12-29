@@ -52,7 +52,6 @@ final class FoodTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testMockServiceWithoutNetwork() async throws {
         let decoder = JSONDecoder()
         let canteen = try decoder.decode(FoodCanteen.self, from: Data(#"{"id":"a","name":"示例"}"#.utf8))

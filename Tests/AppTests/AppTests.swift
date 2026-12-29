@@ -10,14 +10,12 @@ final class AppTests: XCTestCase {
         let store = AppStore(now: now, isUITest: true)
         XCTAssertEqual(store.terms?.terms.count, 2)
         XCTAssertEqual(store.teachingWeek, .unconfirmed(termId: "2026-2027-1"))
-        let today = store.sampleCourses(for: .huangjiahu)
-        XCTAssertEqual(today.map(\.day), [1, 1])
-        XCTAssertEqual(today.first?.campus, Campus.huangjiahu.rawValue)
-        XCTAssertEqual(store.period(for: try XCTUnwrap(today.first)), "08:20–10:00")
-        let qingshan = try XCTUnwrap(store.sampleCourses(for: .qingshan).first)
-        XCTAssertEqual(store.period(for: qingshan), "08:00–09:40")
+        XCTAssertTrue(store.courses.isEmpty)
+        XCTAssertTrue(store.grades.isEmpty)
         XCTAssertTrue(store.food is MockFoodService)
-        XCTAssertEqual(store.sampleGPA, 3)
+        let row = try XCTUnwrap(AcademicExamples.courses(termId: store.termId, campus: .huangjiahu).first)
+        XCTAssertEqual(TodayAgendaEngine.clockRange(for: row, campusTimes: store.times(.huangjiahu)), "08:20–10:00")
+        XCTAssertEqual(TodayAgendaEngine.clockRange(for: row, campusTimes: store.times(.qingshan)), "08:00–09:40")
         await store.logLaunch()
         let entries = await store.diagnostics.entries()
         XCTAssertEqual(entries.map(\.action), [.loadTerms, .loadBundle])
@@ -25,6 +23,195 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(entries.first?.outcome, .success)
         XCTAssertEqual(entries.first?.channel, store.channel)
         XCTAssertEqual(entries.first?.action, .loadTerms)
+    }
+
+    @MainActor
+    private func openLocalStore(_ directory: URL) async throws -> AppStore {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-07T09:00:00+08:00"))
+        let store = AppStore(now: now, isUITest: true, persistence: LocalPersistence(directory: directory))
+        await store.loadLocalData()
+        return store
+    }
+
+    @MainActor
+    func testLocalRoundTripCRUDAndIndependentTermSettings() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await openLocalStore(folder)
+        XCTAssertTrue(store.local.problems.isEmpty)
+        let course = try XCTUnwrap(AcademicExamples.courses(termId: store.termId, campus: .huangjiahu).first)
+        let grade = try XCTUnwrap(AcademicExamples.grades.first)
+        try await store.saveCourse(course)
+        try await store.saveGrade(grade)
+        let wednesday = try XCTUnwrap(CampusCalendar.date("2026-09-02"))
+        try await store.selectTerm("2026-2027-1", week1: wednesday)
+        XCTAssertEqual(store.local.terms.overrides.first?.week1Monday, "2026-08-31")
+        XCTAssertEqual(store.teachingWeek, .week(2))
+        XCTAssertEqual(store.agenda(campus: .huangjiahu).nextOrCurrentLesson?.status, .inProgress(remainingMinutes: 60))
+        XCTAssertEqual(store.agenda(campus: .qingshan).nextOrCurrentLesson?.status, .inProgress(remainingMinutes: 40))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
+                       Set(["courses.json", "grades.json", "term-overrides.json"]))
+        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let reopened = try await openLocalStore(folder)
+        XCTAssertEqual(reopened.courses, [course])
+        XCTAssertEqual(reopened.grades, [grade])
+        XCTAssertEqual(reopened.local.terms, store.local.terms)
+        try await reopened.selectTerm("2026-2027-2", week1: nil)
+        XCTAssertTrue(reopened.courses.isEmpty)
+        XCTAssertEqual(reopened.teachingWeek, .unconfirmed(termId: "2026-2027-2"))
+        let spring = try await openLocalStore(folder)
+        XCTAssertEqual(spring.termId, "2026-2027-2")
+        XCTAssertEqual(spring.local.terms.overrides.first?.termId, "2026-2027-1")
+        try await spring.selectTerm("2026-2027-1", week1: nil)
+        XCTAssertEqual(spring.teachingWeek, .unconfirmed(termId: "2026-2027-1"))
+        XCTAssertEqual(spring.courses, [course])
+        let edited = try LocalCourse(id: course.id, name: "编辑课程", day: 3, startSection: 5, endSection: 6,
+                                     weeksRaw: "3", parsedWeeks: [3], campus: .qingshan, termId: spring.termId)
+        try await spring.saveCourse(edited)
+        XCTAssertEqual(spring.courses, [edited])
+        try await spring.deleteCourse(edited.id)
+        try await spring.deleteGrade(grade.id)
+        let cleared = try await openLocalStore(folder)
+        XCTAssertTrue(cleared.courses.isEmpty)
+        XCTAssertTrue(cleared.grades.isEmpty)
+        let report = await store.diagnostics.report()
+        for action in ["saveCourse", "saveGrade", "updateTermOverride"] { XCTAssertTrue(report.contains(action)) }
+        for field in [course.name, course.teacher, course.location, grade.code, grade.term] {
+            XCTAssertFalse(report.contains(field))
+        }
+    }
+
+    @MainActor
+    func testCorruptFallbackPreservesBytesAndOtherStores() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let initial = try await openLocalStore(folder)
+        try await initial.loadExampleGrades()
+        let damaged = folder.appendingPathComponent("courses.json")
+        let future = folder.appendingPathComponent("term-overrides.json")
+        try Data("{".utf8).write(to: damaged)
+        try Data(#"{"schemaVersion":99}"#.utf8).write(to: future)
+        let store = try await openLocalStore(folder)
+        XCTAssertEqual(store.local.problems[.courses], .corrupt)
+        XCTAssertEqual(store.local.problems[.terms], .newerVersion)
+        XCTAssertTrue(store.courses.isEmpty)
+        XCTAssertEqual(store.grades, initial.grades)
+        do {
+            try await store.loadExampleSchedule(campus: .huangjiahu)
+            XCTFail("Corrupt store was overwritten")
+        } catch { XCTAssertEqual(error as? LocalPersistence.Problem, .corrupt) }
+        XCTAssertTrue(store.courses.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: damaged), Data("{".utf8))
+        do {
+            try await store.resetCorruptFile(.terms)
+            XCTFail("A newer schema cannot be reset as corrupt")
+        } catch { XCTAssertEqual(error as? LocalPersistence.Problem, .unavailable) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: future.path))
+        try await store.resetCorruptFile(.courses)
+        try await store.loadExampleSchedule(campus: .huangjiahu)
+        let recovered = try await openLocalStore(folder)
+        XCTAssertTrue(recovered.hasExamples)
+        XCTAssertEqual(recovered.courses, store.courses)
+        try await recovered.removeExampleSchedule()
+        XCTAssertTrue(recovered.courses.isEmpty)
+    }
+
+    @MainActor
+    func testPreviewApplyUndoAndProtectedExport() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await openLocalStore(folder)
+        let first = try XCTUnwrap(AcademicExamples.courses(termId: store.termId, campus: .huangjiahu).first)
+        try await store.saveCourse(first)
+        let input = """
+        {"version":1,"result":{"provider":"wust","lessons":[
+          {"name":"示例冲突","day":1,"sections":"1-2","weeks":"2-6周"},
+          {"name":"示例待定","day":4,"sections":"3-4","weeks":"另行通知"}]}}
+        """
+        let preview = try await store.importPreview(Data(input.utf8), campus: .huangjiahu)
+        XCTAssertEqual(store.courses, [first])
+        XCTAssertEqual(preview.newCount, 2)
+        XCTAssertEqual(preview.conflictCount, 1)
+        XCTAssertEqual(preview.unconfirmedCount, 1)
+        try await store.applyImport(preview)
+        XCTAssertEqual(store.courses.count, 3)
+        let repeated = try await store.importPreview(Data(input.utf8), campus: .huangjiahu)
+        XCTAssertEqual(repeated.duplicateCount, 2)
+        let bundle = ScheduleExportBundle(exportedAtISO8601: ISO8601DateFormatter().string(from: store.now),
+                                          termId: store.termId, campus: .huangjiahu, courses: store.courses)
+        let file = try ScheduleExportFile(bundle)
+        let data = try ScheduleFiles.read(file.url)
+        XCTAssertEqual(try JSONDecoder().decode(ScheduleExportBundle.self, from: data), bundle)
+        XCTAssertEqual(Data(file.text.utf8), data)
+        let copied = try await openLocalStore(folder)
+        XCTAssertEqual(copied.courses, store.courses)
+        try await store.undoImport()
+        XCTAssertEqual(store.courses, [first])
+        let reopened = try await openLocalStore(folder)
+        XCTAssertEqual(reopened.courses, [first])
+        let report = await store.diagnostics.report()
+        XCTAssertTrue(report.contains("importSchedule"))
+        XCTAssertTrue(report.contains("undoImport"))
+        XCTAssertFalse(report.contains("示例冲突"))
+    }
+
+    @MainActor
+    func testGradeStoreDualModeEditAndClear() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await openLocalStore(folder)
+        try await store.loadExampleGrades()
+        let summary = store.gradeSummary
+        XCTAssertEqual(summary.allAttempts?.count, 4)
+        XCTAssertEqual(summary.latestAttempt?.count, 3)
+        XCTAssertEqual(summary.allAttempts?.credits, Decimal(string: "14.5"))
+        XCTAssertEqual(summary.latestAttempt?.credits, Decimal(string: "10.5"))
+        XCTAssertEqual(summary.skipped.count, 1)
+        let all = try XCTUnwrap(summary.allAttempts)
+        let latest = try XCTUnwrap(summary.latestAttempt)
+        XCTAssertEqual(NSDecimalNumber(decimal: all.gpa).doubleValue, 49.7 / 14.5, accuracy: 0.000001)
+        XCTAssertEqual(NSDecimalNumber(decimal: latest.gpa).doubleValue, 39.7 / 10.5, accuracy: 0.000001)
+        let old = try XCTUnwrap(store.grades.last)
+        let edited = LocalGradeEntry(id: old.id, term: old.term, code: old.code, name: old.name, credit: "1", point: "3")
+        try await store.saveGrade(edited)
+        XCTAssertEqual(store.grades.count, 5)
+        XCTAssertTrue(store.gradeSummary.skipped.isEmpty)
+        let saved = try await openLocalStore(folder)
+        XCTAssertEqual(saved.grades, store.grades)
+        try await saved.clearGrades()
+        let cleared = try await openLocalStore(folder)
+        XCTAssertTrue(cleared.grades.isEmpty)
+        XCTAssertNil(cleared.gradeSummary.allAttempts)
+    }
+
+    @MainActor
+    func testRemovingExamplesAndUndoingAnImportPreserveSubsequentEdits() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await openLocalStore(folder)
+        try await store.loadExampleSchedule(campus: .huangjiahu)
+        let savedExample = try XCTUnwrap(store.courses.first)
+        let edited = try LocalCourse(id: savedExample.id, name: "保留课程", day: 2, startSection: 6, endSection: 6,
+                                     weeksRaw: "3", parsedWeeks: [3], campus: .huangjiahu, termId: store.termId)
+        try await store.saveCourse(edited)
+        try await store.removeExampleSchedule()
+        XCTAssertEqual(store.courses, [edited])
+        let input = """
+        {"version":1,"result":{"provider":"wust","lessons":[
+          {"name":"课程甲","day":1,"sections":"1-2","weeks":"1-6周"},
+          {"name":"课程乙","day":4,"sections":"3-4","weeks":"1-6周"}]}}
+        """
+        let preview = try await store.importPreview(Data(input.utf8), campus: .huangjiahu)
+        try await store.applyImport(preview)
+        let imported = try XCTUnwrap(preview.courses.first)
+        let updated = try LocalCourse(id: imported.id, name: "已编辑", day: 3, startSection: 7, endSection: 8,
+                                      weeksRaw: "1", parsedWeeks: [1], campus: .huangjiahu, termId: store.termId)
+        try await store.saveCourse(updated)
+        try await store.undoImport()
+        XCTAssertEqual(store.courses, [edited, updated])
+        let reopened = try await openLocalStore(folder)
+        XCTAssertEqual(reopened.courses, [edited, updated])
+        XCTAssertFalse(reopened.hasExamples)
     }
 
     func testFiveAppResources() throws {

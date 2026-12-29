@@ -63,6 +63,12 @@ public struct TermsDocument: Codable, Sendable {
     public let schemaVersion: Int
     public let timeZone: String
     public let terms: [TermDefinition]
+
+    public init(schemaVersion: Int = 1, timeZone: String = "Asia/Shanghai", terms: [TermDefinition]) {
+        self.schemaVersion = schemaVersion
+        self.timeZone = timeZone
+        self.terms = terms
+    }
 }
 
 public struct TermDefinition: Codable, Sendable {
@@ -70,48 +76,12 @@ public struct TermDefinition: Codable, Sendable {
     public let week1Monday, endExclusive: String?
     public let confirmed: Bool
     public let source: String?
-}
 
-public struct LocalCourse: Codable, Sendable, Identifiable {
-    public let id: UUID
-    public let name, teacher, location: String
-    public let day, startSection, endSection: Int
-    public let weeks: [Int]
-    public let campus, note: String
-
-    public init(id: UUID = UUID(), name: String, teacher: String, location: String, day: Int,
-                startSection: Int, endSection: Int, weeks: [Int], campus: String, note: String) throws {
-        guard ContractValidator.isDay(day), (1...30).contains(startSection),
-              (startSection...30).contains(endSection), weeks.allSatisfy({ (1...60).contains($0) }) else {
-            throw ValidationError.invalidCourse
-        }
+    public init(id: String, week1Monday: String?, endExclusive: String? = nil, confirmed: Bool, source: String? = nil) {
         self.id = id
-        self.name = name
-        self.teacher = teacher
-        self.location = location
-        self.day = day
-        self.startSection = startSection
-        self.endSection = endSection
-        self.weeks = Array(Set(weeks)).sorted()
-        self.campus = campus
-        self.note = note
-    }
-
-    private enum ValidationError: Error { case invalidCourse }
-
-    public init(from decoder: Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(
-            id: fields.decode(UUID.self, forKey: .id),
-            name: fields.decode(String.self, forKey: .name),
-            teacher: fields.decode(String.self, forKey: .teacher),
-            location: fields.decode(String.self, forKey: .location),
-            day: fields.decode(Int.self, forKey: .day),
-            startSection: fields.decode(Int.self, forKey: .startSection),
-            endSection: fields.decode(Int.self, forKey: .endSection),
-            weeks: fields.decode([Int].self, forKey: .weeks),
-            campus: fields.decode(String.self, forKey: .campus),
-            note: fields.decode(String.self, forKey: .note)
-        )
+        self.week1Monday = week1Monday
+        self.endExclusive = endExclusive
+        self.confirmed = confirmed
+        self.source = source
     }
 }

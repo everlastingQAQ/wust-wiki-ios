@@ -45,11 +45,12 @@ final class ContractTests: XCTestCase {
 
     func testImportedCourseValidation() throws {
         let course = try LocalCourse(name: "示例", teacher: "", location: "", day: 7,
-                                     startSection: 1, endSection: 3, weeks: [2, 1, 2], campus: "", note: "")
+                                     startSection: 1, endSection: 3, weeksRaw: "2,1,2", parsedWeeks: [2, 1, 2],
+                                     campus: .huangjiahu, termId: "2026-2027-1")
         let data = try JSONEncoder().encode(course)
         let decoded = try JSONDecoder().decode(LocalCourse.self, from: data)
         XCTAssertEqual(decoded.id, course.id)
-        XCTAssertEqual(decoded.weeks, [1, 2])
+        XCTAssertEqual(decoded.parsedWeeks, [1, 2])
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         object["day"] = 8
         let invalid = try JSONSerialization.data(withJSONObject: object)
