@@ -15,8 +15,17 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.campus")
-                Label(store.terms == nil ? "校历加载失败" : "离线可用", systemImage: "internaldrive")
+                Label(store.terms == nil || store.catalog == nil ? "离线资料加载失败" : "校历与手册可离线",
+                      systemImage: "internaldrive")
                     .accessibilityIdentifier("settings.offline")
+            }
+            Section("离线培养方案管理") {
+                NavigationLink {
+                    SavedCurriculaView(store: store)
+                } label: {
+                    DirectoryRow(title: "已下载文件", subtitle: store.storageSummary, symbol: "folder.fill")
+                }
+                .accessibilityIdentifier("settings.downloads")
             }
             Section("应用信息") {
                 #if PREVIEW_DIAGNOSTICS
@@ -43,17 +52,21 @@ struct SettingsView: View {
                     List {
                         Text("武科大 Wiki").font(.title2.bold())
                         Text("学生维护 · 非学校官方应用")
-                        Text("校园生活指南 · M0 离线体验版。课程和绩点仅供演示。")
+                        Text("校园生活指南 · M1。今日页的课程和绩点为虚构示例。")
+                        WebsiteLink(title: "武科大 Wiki", address: "https://wiki.wustacm.com/")
+                        Text("校园资料来自获授权的武科大 Wiki。办理要求请以学校最新通知为准。")
                     }.navigationTitle("关于")
                 }
                 .accessibilityIdentifier("settings.about")
             }
             Section("隐私") {
-                Text("仅在本机保存校区偏好。诊断保存在内存中，由你主动复制或分享。")
+                Text("手册与搜索在本机运行，培养方案按需下载。食堂仅匿名读取，无需登录，不跟踪用户。校区偏好保存在本机，诊断只在内存中保留，由你主动复制或分享。")
                     .accessibilityIdentifier("settings.privacy")
             }
         }
+        .listStyle(.insetGrouped)
         .navigationTitle("设置")
+        .task { await store.refreshSaved() }
         .sheet(isPresented: $showingDiagnostics) { DiagnosticsSheet(store: store) }
     }
 

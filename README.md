@@ -2,12 +2,20 @@
 
 学生维护，非学校官方应用。面向武汉科技大学学生的校园生活指南，采用 SwiftUI，支持 iOS 17 及以上版本。
 
-M0 可在飞行模式下启动。今日页展示虚构课程、时间冲突和加权绩点，默认校区为黄家湖。可在设置切换青山。2026 年秋季学期起点尚待确认，春季日期留空。示例课表仅供体验，请以学校通知为准。钴蓝底白色几何 W 是用 Pillow 绘制的 M0 占位图标，正式图标待定。
+M1 可在飞行模式下启动。应用内置获授权的 [武科大 Wiki](https://wiki.wustacm.com/) 手册和目录，支持全文检索。无需登录，也没有跟踪或广告。课程、教学校历和办理要求请以学校最新通知为准。
+
+## 使用说明
+
+- **今日**显示所选校区的真实上课时段。示例课程、时间冲突与加权绩点均为虚构数据。默认校区是黄家湖，在设置可切换至青山。2026 年秋季学期起点尚待确认，春季日期留空。
+- **校园**可离线搜索 8 篇手册、12 类 78 个导航入口、培养方案、竞赛、22 个学院的 76 个本科专业、17 个地点，以及 21 个俱乐部和 7 个博客。2024 年与 2025 年的竞赛目录分别有 253 和 224 项。导航会显示外部网站的域名。地点坐标来自 OpenStreetMap 贡献者和 Wikidata，可按需交给苹果地图打开。
+- **培养方案**包含 333 条专业记录和 4 份合编方案。19 条记录暂无附件，13 个网页引用可在浏览器打开。404 个文件只内置元数据，正文共约 705 MiB，按需下载。应用会核对字节数和 SHA-256，将通过校验的文件存放在本机。PDF 可跳转至对应页，Office 文件可用系统快速查看或分享。历史资料和待核版本仅供参考。
+- **食堂美食**通过匿名只读代理在线查看食堂、档口与菜品，不提供评论功能。菜单不可用时仍可阅读离线手册。进入外部网站和打开地图可能需要联网。
+- **设置**可查看离线文件大小、左滑删除单个文件或清空全部文件。Preview 中连续轻点版本行五次即可查看、复制或清空脱敏诊断。Release 提供可见的“帮助与诊断”。
 
 ## 无需 Mac 的验收流程
 
-1. 推送提交或发起 PR 后，在 GitHub Actions 查看 **Checks**。Linux 校验提交、工程和两个 Swift 包。通过后，macOS 26 生成 Xcode 工程，在 iPhone 模拟器运行单元测试与界面测试，成功后再构建 Preview 真机包。
-2. 在本次运行的 Artifacts 下载 `screenshots`，解压查看今日浅色、深色、辅助字号 AX3，以及设置和诊断的五张 PNG。`xcresult` 供 Xcode 排错，产物保留 7 天。
+1. 推送提交或发起 PR 后，在 GitHub Actions 查看 **Checks**。Linux 校验工程、数据和两个 Swift 包。通过后，macOS 26 生成 Xcode 工程，在 iPhone 模拟器运行单元测试与界面测试，成功后再构建 Preview 真机包。
+2. 在本次运行的 Artifacts 下载 `screenshots`，解压查看 11 张 PNG，覆盖今日浅色、深色与辅助字号 AX3，校园浅色和深色，入学手册、培养方案、两年竞赛目录、设置与诊断。`xcresult` 供 Xcode 排错，产物保留 7 天。
 3. 下载同一提交的 `WUSTWiki-unsigned` 并解压。也可在 **Deliver → Run workflow** 选择 `unsigned` 单独重建。Preview 使用 `xin.everlasting.wustwiki.preview`，只有一个 App，未签名，安装前需要本地签名。
 
 ### Windows 与 Sideloadly
@@ -22,17 +30,17 @@ M0 可在飞行模式下启动。今日页展示虚构课程、时间冲突和�
 2. 从 [Sideloadly 官网](https://sideloadly.io/) 安装 Windows 版和其要求的 Apple 驱动。用 USB 接入自己的 iPhone，解锁并信任电脑。
 3. 在 Sideloadly 选择设备，拖入 IPA，在本机输入自己的 Apple ID，按提示完成签名与安装。首次记录实际签名使用的 Bundle ID。更新时沿用同一账号和标识。
 4. 按 iOS 提示在“设置 → 隐私与安全性”启用开发者模式并重启，在“通用 → VPN 与设备管理”信任个人开发者。免费签名通常 7 天到期，到期前用相同设置重新签名覆盖。
-5. 开启飞行模式，重新启动应用，检查教学周提示和校区切换。在设置连续轻点版本行五次，检查、复制或清空脱敏报告。Release 使用可见的“帮助与诊断”。
+5. 在线下载一份小型 PDF 并打开，开启飞行模式后重新启动应用。搜索“入学”并阅读手册，在设置里打开已下载的 PDF，再检查食堂不可用时的离线入口和校区切换。
 
 ## 目录与本地验证
 
 | 路径 | 内容 |
 | --- | --- |
 | `project.yml` | XcodeGen 工程唯一来源，生成的工程不入库 |
-| `App/`、`Tests/` | 双标签页、图标、隐私清单和 iOS 测试 |
-| `Packages/WikiContract/` | JSON 模型、值域校验与合成样本 |
-| `Packages/WikiCore/` | 教学周、课表、绩点和内存诊断 |
-| `Data/` | 学期基线和上游四份 JSON 的版本、字节数与摘要。应用仅打包学期文件 |
+| `App/`、`Tests/` | 三个标签页、内置资料、PDFKit、快速查看、网络与 iOS 测试 |
+| `Packages/WikiContract/` | Foundation 数据模型、字段校验与合成样本 |
+| `Packages/WikiCore/` | 离线检索、下载规则、食堂路由、教学周、课表、绩点和内存诊断 |
+| `Data/` | 学期基线和 14 份上游输入、5 份导出资源的版本与摘要 |
 | `Scripts/`、`.github/workflows/`、`Config/` | 离线检查、模拟器、截图、打包、交付与导出模板 |
 
 Python 3 安装 PyYAML 和 Pillow 后可离线检查。后两条需要 Swift 6。
@@ -46,12 +54,34 @@ swift test --package-path Packages/WikiCore
 
 在 Mac 上用 XcodeGen 2.42.0 执行 `xcodegen generate --spec project.yml`，打开生成的 `WUSTWiki.xcodeproj`，选择同名方案运行。工程设置只改 `project.yml`。
 
+## 资料来源与复现
+
+授权范围包括 `jiangescn/wust-wiki` 的品牌、公开 Markdown、结构化数据与匿名食堂接口。快照固定为 `9abbafe4e2d61096ae754786832a3f91d164d448`。使用已有的该版本本地检出目录执行以下命令。导出只依赖 Python 标准库与 Git，常规构建和测试无需上游仓库。
+
+```sh
+python3 Scripts/sync-upstream-data.py --upstream /workspace/everlasting/wust-wiki
+python3 Scripts/sync-upstream-data.py --upstream /workspace/everlasting/wust-wiki --check
+python3 Scripts/validate-repo.py
+```
+
+导出器只读取明确列出的文件，校验 Git 版本、字节数和 SHA-256。它把原文转换成原生阅读块，保留已发布的正文、公开联系方式、更新时间与原文链接。交互组件提供网页入口。专业数据仅接受静态对象、数组和字符串。更新数据时须重新审核授权、固定版本、输入列表和各项摘要。不得读取、复制或移植上游 `mobile/lib/foundation/` 或 `mobile/lib/third_party/` 实现。
+
+## 提交署名
+
+本 iOS 仓库的 Git 作者和提交者均为 `everlastingQAQ`。有 AI 参与时，在提交说明后空一行，为实际参与的每个协作者添加一条标准署名。
+
+| 协作者 | 署名 |
+| --- | --- |
+| GPT / Codex | `Co-authored-by: Codex <noreply@openai.com>` |
+| Gemini / Antigravity | `Co-authored-by: Gemini <218195315+gemini-cli@users.noreply.github.com>` |
+| Claude | `Co-authored-by: Claude <noreply@anthropic.com>` |
+
 ## 里程碑
 
 | 阶段 | 目标 |
 | --- | --- |
 | M0 | 离线样例、诊断、自动化测试与真机侧载闭环 |
-| M1 | 授权手册内容、校园导航、搜索和独立餐饮服务 |
+| M1 | 原生手册、校园目录、离线搜索、培养方案阅读与匿名食堂浏览 |
 | M2 | 本地课表、学期确认、课程导入导出、绩点试算 |
 | M3 | 获得许可后加入可选教务同步和独立会话 |
 | M4 | 正式图标、审核材料、TestFlight 和上架准备 |

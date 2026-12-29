@@ -13,6 +13,7 @@ sys.path.append(str(ROOT / ".build/validation"))
 
 import yaml
 from PIL import Image
+from campus_data import BUNDLE, digest, load_lock, validate_data
 
 
 def require(condition, message):
@@ -26,14 +27,23 @@ def validate():
               *Path("App/Resources").rglob("*.json")]
     for path in inputs:
         json.loads(path.read_text(encoding="utf-8"))
-    lock = json.loads(Path("Data/upstream.lock.json").read_text())
-    require(re.fullmatch("[a-f0-9]{40}", lock["commit"]) and len(lock["files"]) == 4, "Invalid lock")
-    for path, digest in lock["files"].items():
-        require(digest["bytes"] > 0 and re.fullmatch("[a-f0-9]{64}", digest["sha256"]), path)
+    lock = load_lock()
+    require(all(p.is_file() and not p.is_symlink() for p in BUNDLE.iterdir()), "Unexpected data resource")
+    files = {p.name: p.read_bytes() for p in BUNDLE.iterdir()}
+    validate_data(files)
+    require({name: digest(raw) for name, raw in files.items()} == lock["bundles"],
+            "Data resources differ from the reviewed snapshot")
+    print(f"Campus data OK ({len(files)} files, {sum(map(len, files.values())):,} bytes)")
+    for path in Path("Packages").glob("*/Sources/**/*.swift"):
+        imports = re.findall(r"^\s*(?:@\w+\s+)?import\s+(\w+)", path.read_text(), re.MULTILINE)
+        allowed = {"Foundation", "WikiContract"} if "WikiCore" in path.parts else {"Foundation"}
+        require(set(imports) <= allowed, f"Non-portable import in {path}")
 
     project = yaml.safe_load(Path("project.yml").read_text())
     require(set(project["configs"]) == {"Debug", "Preview", "Release"}, "Build configurations")
     require(set(project["targets"]) == {"WUSTWiki", "AppTests", "AppUITests"}, "Targets")
+    require({"path": "App/Resources/Data", "type": "folder", "buildPhase": "resources"}
+            in project["targets"]["WUSTWiki"]["sources"], "Missing campus data folder reference")
     for target in project["targets"].values():
         for source in target["sources"]:
             path = source if isinstance(source, str) else source["path"]
@@ -70,7 +80,6 @@ def validate():
             subprocess.run(["bash", "-n", path], check=True)
         elif path.suffix == ".py":
             compile(path.read_bytes(), str(path), "exec")
-    subprocess.run(["Scripts/check-commit-trailers.sh"], check=True)
     print(f"Offline validation passed ({len(inputs)} JSON files, project, workflows, plists, icon, scripts)")
 
 

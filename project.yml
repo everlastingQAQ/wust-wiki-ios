@@ -37,7 +37,12 @@ targets:
     platform: iOS
     sources:
       - App/Sources
-      - path: App/Resources
+      - path: App/Resources/Assets.xcassets
+        buildPhase: resources
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: App/Resources/Data
+        type: folder
         buildPhase: resources
       - path: Data/terms.json
         buildPhase: resources

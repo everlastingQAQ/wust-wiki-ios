@@ -57,13 +57,18 @@ struct TodayView: View {
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
 
                 Text("示例课表").font(.headline).accessibilityIdentifier("today.schedule")
-                let courses = store.sampleCourses
+                let courses = store.sampleCourses(for: campus)
                 let columns = ScheduleParser.conflictColumnCounts(for: courses.map { ($0.startSection, $0.endSection) })
                 ForEach(courses.indices, id: \.self) { index in
                     let course = courses[index]
                     flow {
-                        Text("第 \(course.startSection)–\(course.endSection) 节")
-                            .font(.subheadline.bold()).foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("第 \(course.startSection)–\(course.endSection) 节")
+                                .font(.subheadline.bold()).foregroundStyle(.tint)
+                            if let time = store.period(for: course) {
+                                Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 5) {
                             Text(course.name).font(.headline)
                             Text(course.location).foregroundStyle(.secondary)
@@ -75,7 +80,7 @@ struct TodayView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("today.course.\(index)")
                 }

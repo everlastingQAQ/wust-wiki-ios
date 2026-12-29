@@ -61,6 +61,8 @@ private struct RootView: View {
         TabView {
             NavigationStack { TodayView(store: store, campus: campus.wrappedValue) }
                 .tabItem { Label("今日", systemImage: "calendar") }
+            NavigationStack { CampusView(store: store) }
+                .tabItem { Label("校园", systemImage: "building.columns") }
             NavigationStack { SettingsView(store: store, campus: campus) }
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }

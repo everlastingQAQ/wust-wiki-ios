@@ -17,6 +17,68 @@
     "app/data/coder/labs.json": {
       "bytes": 5052,
       "sha256": "c438a4bdfd97e3f6c06d17b2a112e143edb2ade08ad4bd0db94856f2e995b8c3"
+    },
+    "app/data/majors.ts": {
+      "bytes": 16453,
+      "sha256": "390089b0d2f5d5ac997e203dedcc9110f3bcbf35901c3f3a6f9e6464df04acbe"
+    },
+    "server/utils/food-proxy.mjs": {
+      "bytes": 2164,
+      "sha256": "232a21cd9011e319b254677c7edad4dacf4272891a8712df2f030d803380c09e"
+    },
+    "content/1.campus/4.enrollment.md": {
+      "bytes": 16180,
+      "sha256": "d290a3886ce597b7b65379bc3900b0ade822735048a3bd31535f9b93ee99ef78"
+    },
+    "content/1.campus/5.anti-fraud.md": {
+      "bytes": 1782,
+      "sha256": "8e97b04980e7ae0bd69bca313c40a1928255efabddec51b5cdf7c1c04340a3c8"
+    },
+    "content/1.campus/3.accommodation.md": {
+      "bytes": 3400,
+      "sha256": "40cf94fb9fe9e31fd7abe433d4636a194630aee2621c6f465bb946d4cbaf3990"
+    },
+    "content/3.life/4.delivery.md": {
+      "bytes": 2273,
+      "sha256": "9137073463ab555d212ecd77c66b78b1d7b06348856ae1b6f902ec1bcb4f3ef4"
+    },
+    "content/3.life/5.food.md": {
+      "bytes": 269,
+      "sha256": "6e6ca520fdacd80c8b5e7f0a8891fdce2833ab4c96c51a0014a38ca939b54528"
+    },
+    "content/2.study/2.curriculum.md": {
+      "bytes": 1207,
+      "sha256": "64a55898271e110df9c79910bfa84a3916de0175e3a8f70a75b4a821e04461de"
+    },
+    "content/2.study/7.contest.md": {
+      "bytes": 2884,
+      "sha256": "dfaae9dd9dde2217f3102a2d8be90f33b57f3155c420627f5df6b1c493bb1812"
+    },
+    "content/1.campus/1.index.md": {
+      "bytes": 4662,
+      "sha256": "43b75986044f6122e769ba5d7b34a48070bbaca05f92f622668ad081be8f15bb"
+    }
+  },
+  "bundles": {
+    "coder.json": {
+      "bytes": 6447,
+      "sha256": "f5832f0d8dd1dffe1f58be079d4d0714d647f32ae744666ca4a4af4ec6bc556c"
+    },
+    "curricula-manifest.json": {
+      "bytes": 94617,
+      "sha256": "407051bf68c706959c67ac9c0dd13dec97e13536a0b4847a0d02719d11e05f87"
+    },
+    "guides.json": {
+      "bytes": 40525,
+      "sha256": "d37f006b13263ef08a53339e73434de1492aee3e8c4a989b4f19a1e689b4d5ea"
+    },
+    "majors.json": {
+      "bytes": 14751,
+      "sha256": "1a69adbee583de576995c3c37f5c5965c74ae571ff92278033c0d9df6220b898"
+    },
+    "native-index.json": {
+      "bytes": 666411,
+      "sha256": "a49546b06d19b29622ff9c860798656c96548cae1eff493c752be64628a96000"
     }
   }
 }

@@ -2,7 +2,10 @@ import Foundation
 
 public struct DiagnosticsEntry: Codable, Sendable {
     public enum Channel: String, Codable, Sendable { case debug, preview, release }
-    public enum Action: String, Codable, Sendable { case launch, loadTerms, renderSample, openSettings }
+    public enum Action: String, Codable, Sendable {
+        case launch, loadTerms, renderSample, openSettings
+        case loadBundle, search, downloadCurriculum, verifyCurriculum, fetchFood
+    }
     public enum Outcome: String, Codable, Sendable, CaseIterable { case success, pending, failure }
 
     public let timestampISO8601, appVersion, commitShort: String

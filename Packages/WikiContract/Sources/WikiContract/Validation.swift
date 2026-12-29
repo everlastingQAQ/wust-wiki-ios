@@ -1,15 +1,43 @@
 import Foundation
 
 public enum ContractValidator {
-    public static func isTime(_ raw: String) -> Bool {
+    public static func isTime(_ raw: String) -> Bool { isValidTime(raw) }
+    public static func isSHA256(_ raw: String) -> Bool { isValidSHA256(raw) }
+
+    public static func isValidTime(_ raw: String) -> Bool {
         let bytes = Array(raw.utf8)
         guard bytes.count == 5, bytes[2] == 58,
               [0, 1, 3, 4].allSatisfy({ (48...57).contains(bytes[$0]) }) else { return false }
         return raw.prefix(2) < "24" && raw.suffix(2) < "60"
     }
 
-    public static func isSHA256(_ raw: String) -> Bool {
+    public static func isValidSHA256(_ raw: String) -> Bool {
         raw.utf8.count == 64 && raw.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    public static func isValidCurriculaFilename(_ name: String) -> Bool {
+        name.wholeMatch(of: /[a-f0-9]{24}\.(?:pdf|docx?|xlsx?)/) != nil
+    }
+
+    public static func isValidStoredFilename(_ name: String) -> Bool {
+        name.wholeMatch(of: /[a-f0-9]{64}\.(?:pdf|docx?|xlsx?)/) != nil
+    }
+
+    private static let invalidURLCharacters = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+
+    /// External links must have a visible host and no embedded credentials.
+    public static func safeHTTPSURL(_ raw: String) -> URL? {
+        guard raw.utf8.count <= 4096, !raw.contains("\\"),
+              !raw.unicodeScalars.contains(where: invalidURLCharacters.contains),
+              let parts = URLComponents(string: raw), parts.scheme?.lowercased() == "https",
+              parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              let host = parts.host, !host.isEmpty, host.utf8.count <= 253,
+              parts.percentEncodedHost?.contains("%") == false,
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                  (1...63).contains($0.utf8.count) && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+              }),
+              host.wholeMatch(of: /[a-zA-Z0-9.-]+/) != nil else { return nil }
+        return parts.url
     }
 
     public static func isDay(_ day: Int) -> Bool { (1...7).contains(day) }

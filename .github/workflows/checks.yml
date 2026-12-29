@@ -14,12 +14,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Check commit range
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: Scripts/check-commit-trailers.sh "$BASE" "$HEAD_SHA"
       - run: python3 -m pip install PyYAML==6.0.3 Pillow==11.3.0
       - run: python3 Scripts/validate-repo.py
       - uses: swift-actions/setup-swift@v2

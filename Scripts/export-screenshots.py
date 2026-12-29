@@ -7,6 +7,9 @@ import sys
 import tempfile
 
 NAMES = ("today-light-standard", "today-dark-standard", "today-light-ax3",
+         "campus-light-standard", "campus-dark-standard",
+         "guide-light-standard", "curricula-light-standard",
+         "contests-2025-light-standard", "contests-2024-light-standard",
          "settings-light-standard", "diagnostics-light-standard")
 
 
@@ -22,7 +25,7 @@ def export(source, output):
         for test in manifest:
             for attachment in test.get("attachments", []):
                 filename = attachment["exportedFileName"]
-                label = attachment.get("suggestedHumanReadableName", "") + " " + filename
+                label = (attachment.get("suggestedHumanReadableName") or "") + " " + filename
                 file = folder / Path(filename).name
                 for name in NAMES:
                     if not re.search(rf"(?<![\w-]){re.escape(name)}(?![a-zA-Z0-9-])", label):

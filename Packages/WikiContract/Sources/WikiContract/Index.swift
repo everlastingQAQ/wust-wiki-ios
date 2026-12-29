@@ -1,5 +1,8 @@
 import Foundation
 
+/// The bundled projection and the legacy full index share the same schema.
+public typealias CampusNativeBundle = NativeIndex
+
 public struct NativeIndex: Codable, Sendable {
     public let times: [String: [[String]]]
     public let articles: [String: ArticleRef]
@@ -9,7 +12,7 @@ public struct NativeIndex: Codable, Sendable {
     public let curricula: Curricula
     public let contests: [String: [Contest]]
     public let shortcuts: [NavLink]
-    public let navigationIcons: NavIcons
+    public let navigationIcons: NavIcons?
 }
 
 public struct ArticleRef: Codable, Sendable {
@@ -22,14 +25,14 @@ public struct HomeEntry: Codable, Sendable {
     public let pending: Bool?
 }
 
-public struct Place: Codable, Sendable {
+public struct Place: Codable, Sendable, Identifiable {
     public let id, name, category, area, source: String
     public let label: String?
     public let coordinates: [Double]
     public let zoom: Double
 }
 
-public struct NavGroup: Codable, Sendable {
+public struct NavGroup: Codable, Sendable, Identifiable {
     public let id, title: String
     public let icon: String?
     public let links: [NavLink]
@@ -59,7 +62,7 @@ public struct Curricula: Codable, Sendable {
     public let collections: [PlanCollection]
 }
 
-public struct PlanRecord: Codable, Sendable {
+public struct PlanRecord: Codable, Sendable, Identifiable {
     public let id, level, college, program, status, note: String
     public let sources: [String]
     public let documents: [PlanDocument]
@@ -84,7 +87,7 @@ public struct SchemePage: Codable, Sendable {
 
 public typealias CurriculumManifest = [String: FileDigest]
 
-public struct LabEntry: Codable, Sendable {
+public struct LabEntry: Codable, Sendable, Identifiable {
     public let id, name, qq, join, belong, tags, addr, github, website, plan, note: String
 }
 
