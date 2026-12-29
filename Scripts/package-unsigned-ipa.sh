@@ -5,7 +5,9 @@ out=${2:-out}
 [[ $(basename "$app") == WUSTWiki.app ]]
 [[ -f "$app/Info.plist" && -f "$app/PrivacyInfo.xcprivacy" && ! -e "$app/PlugIns" ]]
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist") == iPhoneOS ]]
-lipo -verify_arch arm64 "$app/WUSTWiki"
+bin="$app/WUSTWiki"
+# lipo treats every argument after -verify_arch as an architecture.
+xcrun lipo "$bin" -verify_arch arm64
 plutil -lint "$app/PrivacyInfo.xcprivacy"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
