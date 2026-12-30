@@ -40,15 +40,7 @@ jobs:
           persist-credentials: false
       - run: Scripts/generate-project.sh
       - name: Test on an available iPhone
-        run: |
-          set -euo pipefail
-          device=$(Scripts/select-simulator.py)
-          echo "Simulator $device"
-          xcrun simctl bootstatus "$device" -b
-          xcodebuild test -project WUSTWiki.xcodeproj -scheme WUSTWiki -configuration Debug \
-            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/simulator \
-            -parallel-testing-enabled NO -resultBundlePath Tests.xcresult \
-            WIKI_COMMIT="$(git rev-parse --short=7 HEAD)"
+        run: Scripts/test-simulator.sh
       - name: Export PNG attachments
         if: always()
         run: Scripts/export-screenshots.py Tests.xcresult out/screenshots

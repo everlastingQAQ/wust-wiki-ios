@@ -1,0 +1,50 @@
+definitions:
+  scripts:
+    - &generate_project
+      name: Generate the Xcode project
+      script: |
+        set -euo pipefail
+        command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+        Scripts/generate-project.sh --use-installed
+    - &build_unsigned
+      name: Build Preview and package the unsigned IPA
+      script: Scripts/build-unsigned.sh
+
+workflows:
+  ios-unsigned-ipa:
+    name: WUSTWiki Unsigned IPA (Fast Sideloadly)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    triggering:
+      events: [push]
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - *generate_project
+      - *build_unsigned
+    artifacts:
+      - out/WUSTWiki-unsigned.ipa
+      - out/WUSTWiki-unsigned.ipa.sha256
+
+  ios-full-check:
+    name: WUSTWiki Full Simulator Tests, Screenshots & IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - *generate_project
+      - name: Test on an available iPhone
+        script: Scripts/test-simulator.sh
+      - name: Export PNG screenshots
+        script: Scripts/export-screenshots.py Tests.xcresult out/screenshots
+      - *build_unsigned
+    artifacts:
+      - out/WUSTWiki-unsigned.ipa
+      - out/WUSTWiki-unsigned.ipa.sha256
+      - out/screenshots/*.png

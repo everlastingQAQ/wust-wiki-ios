@@ -39,6 +39,33 @@ def validate_simulators():
         require(select(devices) == "chosen", f"Simulator selection failed for iOS {version}")
 
 
+def validate_codemagic():
+    workflows = yaml.safe_load(Path("codemagic.yaml").read_text())["workflows"]
+    limits = {"ios-unsigned-ipa": 30, "ios-full-check": 60}
+    require(set(workflows) == set(limits), "Unexpected Codemagic workflows")
+    require(workflows["ios-unsigned-ipa"].get("triggering") == {
+        "events": ["push"],
+        "branch_patterns": [{"pattern": "main", "include": True, "source": True}],
+        "cancel_previous_builds": True,
+    }, "Codemagic IPA builds must trigger only on main pushes")
+    require("triggering" not in workflows["ios-full-check"], "Codemagic full checks must stay manual")
+
+    for name, limit in limits.items():
+        workflow = workflows[name]
+        require(workflow.get("instance_type") == "mac_mini_m2" and workflow.get("max_build_duration") == limit
+                and workflow.get("environment") == {"xcode": "latest"}, f"Unexpected build environment for {name}")
+        artifacts = {"out/WUSTWiki-unsigned.ipa", "out/WUSTWiki-unsigned.ipa.sha256"}
+        if name == "ios-full-check":
+            artifacts.add("out/screenshots/*.png")
+        require(set(workflow.get("artifacts", [])) == artifacts, f"Unexpected Codemagic artifacts for {name}")
+        steps = workflow.get("scripts")
+        require(isinstance(steps, list) and steps, f"Missing Codemagic scripts for {name}")
+        for step in steps:
+            script = step.get("script") if isinstance(step, dict) else step
+            require(isinstance(script, str) and script.strip(), f"Empty Codemagic script for {name}")
+            subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+
 def validate():
     os.chdir(ROOT)
     inputs = [*Path("Data").glob("*.json"), *Path("Packages").glob("*/Tests/*/Fixtures/*.json"),
@@ -101,6 +128,7 @@ def validate():
         for source in target["sources"]:
             path = source if isinstance(source, str) else source["path"]
             require(Path(path).exists(), f"Missing source {path}")
+    validate_codemagic()
     for path in Path(".github/workflows").glob("*.yml"):
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         require(workflow["on"] and workflow["jobs"], f"Empty workflow: {path}")
@@ -143,7 +171,7 @@ def validate():
             subprocess.run(["bash", "-n", path], check=True)
         elif path.suffix == ".py":
             compile(path.read_bytes(), str(path), "exec")
-    print(f"Offline validation passed ({len(inputs)} JSON files, project, workflows, plists, icon, scripts)")
+    print(f"Offline validation passed ({len(inputs)} JSON files, project, GitHub Actions, Codemagic, plists, icon, scripts)")
 
 
 if __name__ == "__main__":

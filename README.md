@@ -34,13 +34,24 @@ M3 可在飞行模式下启动。今日、课表、校园和我的四个标签�
 
 ## 无需 Mac 的验收流程
 
+### Codemagic 真机包
+
+在 Codemagic 点击 **Start new build**，选择包含 [codemagic.yaml](codemagic.yaml) 的分支和下方工作流。两个工作流都使用 `mac_mini_m2` 和最新版 Xcode，无需配置签名凭据。
+
+- **`ios-unsigned-ipa`** 直接构建未签名的 Preview 真机包，最长 30 分钟。推送到 `main` 时自动运行，较新的推送会取消同分支上过时的自动构建。
+- **`ios-full-check`** 仅手动运行，最长 60 分钟。先运行 iPhone 模拟器测试，导出 9 张必需截图及可用的回归截图，再构建未签名的 Preview 真机包。
+
+从该次构建的 **Artifacts** 下载 `WUSTWiki-unsigned.ipa` 和 `WUSTWiki-unsigned.ipa.sha256`。若校验文件在 `*_artifacts.zip` 中，请解压后将两个文件放在同一目录，按下方 Windows 步骤校验并侧载。
+
+### GitHub Actions
+
 1. 推送提交或发起 PR 后，在 GitHub Actions 查看 **Checks**。Linux 校验工程、数据和三个 Swift 包。通过后，默认使用 `macos-15` 生成 Xcode 工程，在 iPhone 模拟器运行单元测试与界面测试，成功后再构建 Preview 真机包。手动运行 Checks 或 Deliver 时可用 `macos_runner` 改选 `macos-26`。
 2. 在本次运行的 Artifacts 下载 `screenshots`，解压查看 9 张必需 PNG，覆盖今日浅色、深色与辅助字号 AX3，课表浅色与深色，以及绩点、校园、我的和教务同步浅色界面。`school-sync-light-standard` 通过 `-uiTestSeedSchoolSync` 在本机生成。另保留校园深色、入学手册、培养方案、两年竞赛目录和诊断的回归截图。界面测试使用本机临时目录和虚构数据，时间固定为北京时间 2026 年 9 月 7 日 09:00。`xcresult` 供 Xcode 排错，产物保留 7 天。
 3. 下载同一提交的 `WUSTWiki-unsigned` 并解压。也可在 **Deliver → Run workflow** 选择 `unsigned` 单独重建。Preview 使用 `xin.everlasting.wustwiki.preview`，只有一个 App，未签名，安装前需要本地签名。
 
 ### Windows 与 Sideloadly
 
-1. 在解压目录打开 PowerShell，比较实际散列与校验文件。两者一致后继续。
+1. 在 IPA 和校验文件所在的目录打开 PowerShell，比较实际散列与校验文件。两者一致后继续。
 
    ```powershell
    $expected = ((Get-Content .\WUSTWiki-unsigned.ipa.sha256 -Raw) -split '\s+')[0]
