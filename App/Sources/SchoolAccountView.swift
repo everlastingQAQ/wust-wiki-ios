@@ -108,7 +108,7 @@ struct SchoolAccountView: View {
                 }
             }
             Button("取消", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("本机将删除学校会话、同步课表、校历和同步成绩。手动课程、导入课表、手动成绩和自定义教学周都会保留。")
         }
     }
