@@ -66,6 +66,8 @@ final class PortalHTML {
     // Recognize only a complete, immediate navigation statement. Never execute
     // JavaScript or interpret references inside a function or a script template.
     private var redirectsToLogin: Bool {
+        // WUST also emits a misspelled "languge" attribute. As in HTML, an
+        // unknown attribute leaves the default inline script type unchanged.
         guard self["src"] == nil, self["nomodule"] == nil,
               ["", "text/javascript", "application/javascript", "module"].contains(self["type"]?.trimmed.lowercased() ?? "")
         else { return false }
@@ -75,9 +77,13 @@ final class PortalHTML {
         let call = #/(?:(?:window|top|parent|self|window\.top)\s*\.\s*)?location\s*\.\s*(?:replace|assign)\s*\(\s*("([^"]+)"|'([^']+)')\s*\)\s*;?/#
         guard let match = statement.wholeMatch(of: assignment) ?? statement.wholeMatch(of: call),
               let destination = match.2 ?? match.3,
-              let url = URL(string: String(destination), relativeTo: SchoolEndpoints.service)?.absoluteURL
+              let url = SchoolEndpoints.redirect(String(destination), from: SchoolEndpoints.service)
         else { return false }
         return SchoolEndpoints.isLoginPage(url)
+    }
+
+    var hasLoginRedirect: Bool {
+        activeElements { $0.tag == "script" && $0.redirectsToLogin }
     }
 
     var requiresLogin: Bool {

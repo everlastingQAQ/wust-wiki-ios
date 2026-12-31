@@ -82,6 +82,25 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testLoginDiagnosticReportKeepsNamesSortedAndFiltersByOutcome() async {
+        let ring = DiagnosticsRingBuffer()
+        let details = DiagnosticsEntry.SchoolLogin(reasons: [.noAcademicCookie, .casExchange, .casLogin200],
+            hostCount: 1, cookieNames: [.sourceTGC, .route, .javaSession])
+        for action in [DiagnosticsEntry.Action.schoolLogin, .schoolRestore] {
+            await ring.append(DiagnosticsEntry(timestamp: Date(timeIntervalSince1970: 0), appVersion: "1.0",
+                commitShort: "abcdef0", channel: .debug, osVersion: "17", action: action,
+                outcome: action == .schoolLogin ? .failure : .success, durationMs: 5, schoolLogin: details))
+        }
+        let failure = await ring.report(outcome: .failure)
+        let success = await ring.report(outcome: .success)
+        XCTAssertTrue(failure.hasSuffix("reason=noAcademicCookie|casExchange|casLogin200 hostCount=1 cookies=JSESSIONID,route,SOURCEID_TGC"))
+        XCTAssertFalse(success.contains("cookies="))
+        XCTAssertFalse(success.contains("reason="))
+        await ring.clear()
+        let cleared = await ring.report()
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
     func testDiagnostics() async throws {
         let ring = DiagnosticsRingBuffer()
         let token = "FAKE_TOKEN_123"

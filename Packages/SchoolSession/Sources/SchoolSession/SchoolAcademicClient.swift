@@ -19,7 +19,10 @@ extension SchoolConnection {
         let source = try await academicPage(SchoolEndpoints.probe)
         // Blank is the only documented success. Unknown content may be a portal
         // change, so it cannot authorize access or prove that the session expired.
-        guard source.trimmed.isEmpty else { throw SchoolSyncError.unsupportedPortalResponse }
+        guard source.trimmed.isEmpty else {
+            await diagnostics?.record(.probeUnexpected, in: jar)
+            throw SchoolSyncError.unsupportedPortalResponse
+        }
     }
 
     func confirmAccount(_ expected: String) async throws {
@@ -34,7 +37,10 @@ extension SchoolConnection {
         guard numbers.count == 1, let number = numbers.first, !number.isEmpty else {
             throw SchoolSyncError.unsupportedPortalResponse
         }
-        guard number == expected else { throw SchoolSyncError.invalidCredentials }
+        guard number == expected else {
+            await diagnostics?.record(.identityMismatch, in: jar)
+            throw SchoolSyncError.invalidCredentials
+        }
     }
 
     func fetch(_ query: SchoolQuery) async throws -> SchoolResult {
@@ -49,27 +55,39 @@ extension SchoolConnection {
     }
 
     private func academicPage(_ url: URL, form: [String: String]? = nil, referer: URL? = nil) async throws -> String {
-        guard jar.hasSession(for: url) else { throw SchoolSyncError.sessionExpired }
+        let probing = url == SchoolEndpoints.probe
+        guard jar.hasSession(for: url) else {
+            if probing { await diagnostics?.record(.noAcademicCookie, in: jar) }
+            throw SchoolSyncError.sessionExpired
+        }
         let response = try await request(url, form: form, referer: referer)
         guard response.status == 200 else {
-            if let raw = response.header("Location"), let location = URL(string: raw, relativeTo: url)?.absoluteURL,
+            if let raw = response.header("Location"), let location = SchoolEndpoints.redirect(raw, from: url),
                SchoolEndpoints.isLoginPage(location) {
+                if probing { await diagnostics?.record(.probeRedirect, in: jar) }
                 throw SchoolSyncError.sessionExpired
             }
+            if probing { await diagnostics?.record(.probeUnexpected, in: jar) }
             throw SchoolSyncError.unsupportedPortalResponse
         }
-        let source = try Self.checkedAcademicContent(response)
-        guard jar.hasSession(for: url) else { throw SchoolSyncError.sessionExpired }
+        let source = try await checkedAcademicContent(response, probing: probing)
+        guard jar.hasSession(for: url) else {
+            if probing { await diagnostics?.record(.noAcademicCookie, in: jar) }
+            throw SchoolSyncError.sessionExpired
+        }
         return source
     }
 
-    static func checkedAcademicContent(_ response: SchoolHTTPResponse) throws -> String {
+    func checkedAcademicContent(_ response: SchoolHTTPResponse, probing: Bool = false) async throws -> String {
         let source = try response.text()
         let body = source.trimmed
         if !body.isEmpty, !body.hasPrefix("{") {
             let document = try PortalHTML.parse(source)
             if document.isMaintenancePage { throw SchoolSyncError.serviceUnavailable }
-            if document.requiresLogin { throw SchoolSyncError.sessionExpired }
+            if document.requiresLogin {
+                if probing { await diagnostics?.record(document.hasLoginRedirect ? .probeRedirect : .probeRejected, in: jar) }
+                throw SchoolSyncError.sessionExpired
+            }
         }
         return source
     }

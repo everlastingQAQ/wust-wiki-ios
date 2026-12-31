@@ -3,7 +3,9 @@ import Foundation
 /// Immutable dependencies. Each login gets a new connection and an empty cookie jar.
 public struct SchoolAuthClient: Sendable {
     public static func allowsVerificationNavigation(to url: URL) -> Bool {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return false }
+        guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              SchoolEndpoints.cleanPath(raw.percentEncodedPath),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return false }
         parts.fragment = nil
         guard let target = parts.url else { return false }
         return SchoolEndpoints.allowed(target)
@@ -39,7 +41,7 @@ public struct SchoolAuthClient: Sendable {
 
     func remoteLogout(cookies: SchoolCookieJar) async {
         let url = SchoolEndpoints.logout
-        guard let header = cookies.header(for: url) else { return }
+        guard cookies.hasSession(for: url), let header = cookies.header(for: url) else { return }
         _ = try? await transport.send(SchoolHTTPRequest(url: url, cookie: header))
     }
 }
@@ -47,6 +49,7 @@ public struct SchoolAuthClient: Sendable {
 actor SchoolConnection {
     let client: SchoolAuthClient
     private(set) var jar: SchoolCookieJar
+    private(set) var diagnostics: SchoolLoginDiagnostics?
 
     // Confined to one live login and its first read. Neither value enters a snapshot.
     private struct Bootstrap {
@@ -55,9 +58,10 @@ actor SchoolConnection {
     }
     private var bootstrap: Bootstrap?
 
-    init(client: SchoolAuthClient, jar: SchoolCookieJar = SchoolCookieJar()) {
+    init(client: SchoolAuthClient, jar: SchoolCookieJar = SchoolCookieJar(), diagnostics: SchoolLoginDiagnostics? = nil) {
         self.client = client
         self.jar = jar
+        self.diagnostics = diagnostics
     }
 
     func request(_ url: URL, form: [String: String]? = nil, referer: URL? = nil,
@@ -70,8 +74,11 @@ actor SchoolConnection {
         switch response.status {
         case 200, 301, 302, 303, 307, 308:
             try jar.receive(response, at: url)
+            if response.header("Set-Cookie") != nil { await diagnostics?.record(in: jar) }
             return response
-        case 401, 403: throw authenticating ? SchoolSyncError.invalidCredentials : SchoolSyncError.sessionExpired
+        case 401, 403:
+            if url == SchoolEndpoints.probe { await diagnostics?.record(.probeRejected, in: jar) }
+            throw authenticating ? SchoolSyncError.invalidCredentials : SchoolSyncError.sessionExpired
         case 429: throw SchoolSyncError.rateLimited
         case 408, 500...599: throw SchoolSyncError.networkFailure
         default: throw SchoolSyncError.unsupportedPortalResponse
@@ -79,6 +86,7 @@ actor SchoolConnection {
     }
 
     func login(username: String?, password: String?, preferPasskey: Bool) async throws {
+        defer { diagnostics = nil }
         bootstrap = Bootstrap(expectedAccount: username?.trimmed)
         do {
             try await authenticate(username: username, password: password, preferPasskey: preferPasskey)
@@ -87,6 +95,7 @@ actor SchoolConnection {
         } catch SchoolSyncError.sessionExpired {
             try await renewAcademicSession()
         }
+        await diagnostics?.record(.verified, in: jar)
     }
 
     func read(_ query: SchoolQuery, onRenewal: @Sendable (SchoolCookieJar) async throws -> Void) async throws -> SchoolResult {
@@ -113,7 +122,8 @@ actor SchoolConnection {
         bootstrap = nil
         // A rejected callback, failed probe or mismatched account must never install
         // its cookies in the live connection, even when the failure is transient.
-        let candidate = SchoolConnection(client: client, jar: try jar.authOnly())
+        let candidate = SchoolConnection(client: client, jar: try jar.forCASExchange(), diagnostics: diagnostics)
+        await diagnostics?.record(.casExchange, in: jar)
         let validated = try await candidate.exchange(context)
         try Task.checkCancellation()
         jar = validated
@@ -229,12 +239,14 @@ actor SchoolConnection {
         try Task.checkCancellation()
         guard case .completed(let cookies, let tokens) = response else { throw SchoolSyncError.challengeCancelled }
         jar = try SchoolCookieJar.browserSnapshot(cookies)
+        await diagnostics?.record(.browserComplete, in: jar)
         if !tokens.isEmpty {
             guard tokens.count == 1, let ticket = tokens["ticket"] else { throw SchoolSyncError.unsupportedPortalResponse }
             let callback = SchoolEndpoints.service.appending(queryItems: [URLQueryItem(name: "ticket", value: ticket)])
             try acceptTicket(callback)
             try await finish(try await request(callback), at: callback, canPrompt: false)
         } else if !jar.hasLoginCandidate {
+            await diagnostics?.record(.noAcademicCookie, in: jar)
             throw SchoolSyncError.challengeRequired
         }
     }
@@ -249,15 +261,19 @@ actor SchoolConnection {
     private func finish(_ initial: SchoolHTTPResponse, at page: URL, canPrompt: Bool = true) async throws {
         var response = initial
         var current = page
+        var visitedLegacyLogin = false
         for _ in 0..<10 {
             if response.status == 200 {
                 if current.host == SchoolEndpoints.academicHost {
-                    _ = try Self.checkedAcademicContent(response)
+                    _ = try await checkedAcademicContent(response)
                     return
                 }
                 let document = try PortalHTML.parse(response.text())
                 if document.isMaintenancePage { throw SchoolSyncError.serviceUnavailable }
-                guard canPrompt else { throw SchoolSyncError.challengeRequired }
+                guard canPrompt else {
+                    await diagnostics?.record(.casLogin200, in: jar)
+                    throw SchoolSyncError.challengeRequired
+                }
                 let message = document.loginErrorText.lowercased()
                 if message.range(of: #"(?:密码|用户名|账号|帐号).{0,12}(?:错误|不正确|不存在|有误|不匹配|过期)|invalid credentials|incorrect password|已锁定|已冻结"#,
                                  options: .regularExpression) != nil {
@@ -268,7 +284,7 @@ actor SchoolConnection {
                 return
             }
             guard let location = response.header("Location"),
-                  let next = URL(string: location, relativeTo: current)?.absoluteURL,
+                  let next = SchoolEndpoints.redirect(location, from: current),
                   SchoolEndpoints.allowed(next) else { throw SchoolSyncError.unsupportedPortalResponse }
             if current.host == SchoolEndpoints.authHost {
                 if next.host == SchoolEndpoints.academicHost {
@@ -278,8 +294,14 @@ actor SchoolConnection {
                     try await verify(.smsOrSecondFactor, at: next)
                     return
                 } else {
-                    guard SchoolEndpoints.isCASLogin(next) else { throw SchoolSyncError.unsupportedPortalResponse }
-                    guard canPrompt else { throw SchoolSyncError.challengeRequired }
+                    // WUST's legacy login forwards the same service to modern CAS.
+                    // An exchange may cross that bridge once, never replay a form.
+                    let legacy = next.path == SchoolEndpoints.legacyLoginPath
+                    let bridge = legacy || current.path == SchoolEndpoints.legacyLoginPath
+                    guard SchoolEndpoints.isCASLogin(next, requireService: bridge),
+                          !legacy || !visitedLegacyLogin else { throw SchoolSyncError.unsupportedPortalResponse }
+                    guard canPrompt || bridge else { throw SchoolSyncError.challengeRequired }
+                    if legacy { visitedLegacyLogin = true }
                 }
             } else if SchoolEndpoints.isLoginPage(next) {
                 throw SchoolSyncError.sessionExpired

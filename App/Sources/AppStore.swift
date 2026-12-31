@@ -265,14 +265,15 @@ final class AppStore {
     }
 
     func log(_ action: DiagnosticsEntry.Action, _ outcome: DiagnosticsEntry.Outcome = .success,
-             since start: Date? = nil) async {
+             since start: Date? = nil, schoolLogin: DiagnosticsEntry.SchoolLogin? = nil) async {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let commit = Bundle.main.object(forInfoDictionaryKey: "WikiCommit") as? String ?? ""
         let elapsed = start.map { Int(-$0.timeIntervalSinceNow * 1000) } ?? 0
         let entry = DiagnosticsEntry(timestamp: isUITest ? now : Date(), appVersion: version, commitShort: commit,
             channel: channel, osVersion: "\(os.majorVersion).\(os.minorVersion)",
             action: action, outcome: outcome, durationMs: isUITest ? 0 : elapsed,
-            requestId: isUITest ? UUID(uuidString: "00000000-0000-4000-8000-000000000001")! : UUID())
+            requestId: isUITest ? UUID(uuidString: "00000000-0000-4000-8000-000000000001")! : UUID(),
+            schoolLogin: schoolLogin)
         await diagnostics.append(entry)
     }
 

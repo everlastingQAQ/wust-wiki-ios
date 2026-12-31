@@ -131,22 +131,28 @@ extension AppStore {
             guard await logoutSchool() else { return false }
         }
         let token = school.begin(login: true)
+        let attempt = SchoolLoginDiagnostics()
+        school.presenter.diagnostics = attempt
         school.state = .authenticating
-        defer { school.finish(token) }
+        defer {
+            if school.presenter.diagnostics === attempt { school.presenter.diagnostics = nil }
+            school.finish(token)
+        }
         do {
             try await persistence.prepareSchoolLogin(token, keychain: school.keychain)
             try school.check(token)
             let scope: SchoolAccountScope
             if let username, let password {
-                scope = try await school.session.login(username: username, password: password, preferPasskey: preferPasskey)
+                scope = try await school.session.login(username: username, password: password,
+                                                       preferPasskey: preferPasskey, diagnostics: attempt)
             } else {
-                scope = try await school.session.loginInteractively(preferPasskey: preferPasskey)
+                scope = try await school.session.loginInteractively(preferPasskey: preferPasskey, diagnostics: attempt)
             }
             try school.check(token)
             try await persistence.beginSchool(scope, login: token, now: now)
             try school.check(token)
             school.state = .authenticated(scope)
-            await log(.schoolLogin)
+            await log(.schoolLogin, schoolLogin: await attempt.summary())
             return school.operation == token && school.scope == scope
         } catch {
             guard school.operation == token else { return false }
@@ -157,7 +163,7 @@ extension AppStore {
             do { try await persistence.clearSchool(keychain: school.keychain) } catch { failure = .storageFailure }
             guard school.operation == token else { return false }
             school.failure = failure
-            await log(.schoolLogin, .failure)
+            await log(.schoolLogin, .failure, schoolLogin: await attempt.summary(failure: failure))
             return false
         }
     }

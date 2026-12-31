@@ -4,7 +4,7 @@
 
 Swift 6，iOS 17、macOS 14 和 Linux。生产代码只依赖 Foundation、Linux 的 FoundationNetworking 以及本仓库的 WikiContract、WikiCore。当前支持武科大本科教务系统。每次登录都生成新的随机作用域和递增代次。同一作用域中，相同学期与资源的并发请求共享一次读取。退出时先取消请求、作废作用域并清除本机会话，再尽力通知学校退出。
 
-`SchoolAuthClient` 注入单次 HTTP 请求、人工验证、通行密钥和登录表单加密。统一认证表单的执行参数、隐藏字段、盐值和目标必须匹配。iOS 端通过 CommonCrypto 完成学校所需的 AES-CBC 表单加密。缺少加密器时走可见的网页登录。学校返回的会话必须通过教务端校验。填写学号时，在内存中比对教务端返回的学号，防止人工验证切换账号。只将作用域和白名单内的会话 Cookie 写入 `CredentialStore`，不保存账号、密码、浏览器偏好或成绩。教务端会话须含可用于教务页面的 `JSESSIONID` 或 `SESSION`。
+`SchoolAuthClient` 注入单次 HTTP 请求、人工验证、通行密钥和登录表单加密。统一认证表单的执行参数、隐藏字段、盐值和目标必须匹配。iOS 端通过 CommonCrypto 完成学校所需的 AES-CBC 表单加密。缺少加密器时走可见的网页登录。学校返回的会话必须通过教务端校验。填写学号时，在内存中比对教务端返回的学号，防止人工验证切换账号。只将作用域、白名单内的会话标识与学校路由 Cookie 写入 `CredentialStore`，不保存账号、密码、浏览器偏好或成绩。教务端须有适用于教务页面的 `bzb_jsxsd`、`bzb_njw`、`JSESSIONID` 或 `SESSION`，还须通过学校端校验。教务端 `SERVERID` 与统一认证端 `route` 仅用于路由，不能单独证明已登录。
 
 ```swift
 public protocol VerificationChallengeHandler: Sendable {
@@ -34,6 +34,6 @@ Complete challenges only through a visible user interaction. Return school-issue
 
 Invalid browser cookies are skipped individually. During login or its first read, confirmed academic expiry permits one fresh ticket exchange using CAS cookies from that login. The replacement session must pass the academic probe and any required account check before use. A retried query obtains fresh form fields. Passwords and consumed tickets are never replayed. A restored session has no transient account binding, so expiry requires a new visible login.
 
-Each login creates a fresh scope and cookie jar. Pass the captured scope into queries. Duplicate queries share a task, and logout revokes the generation before local deletion and best-effort remote sign-out. Restoration reads only local state. The next explicit refresh checks server expiry. Only allowlisted session cookies are saved. The academic portal must issue a `JSESSIONID` or `SESSION` cookie valid for academic pages. Synced timetable and terms have separate protected caches in the app. Grades stay in memory.
+Each login creates a fresh scope and cookie jar. Pass the captured scope into queries. Duplicate queries share a task, and logout revokes the generation before local deletion and best-effort remote sign-out. Restoration reads only local state. The next explicit refresh checks server expiry. The academic portal must issue a `bzb_jsxsd`, `bzb_njw`, `JSESSIONID` or `SESSION` cookie applicable to academic pages. The protected probe is required even when the cookie is present. Auth-host `SOURCEID_TGC` is a CAS candidate. Academic `SERVERID` and auth `route` retain routing affinity across restore but cannot establish a session. Browser import and persistence use a host- and path-specific allowlist. The browser can visit both `/lyuapServer/` and `/authserver/` on the approved HTTPS auth host. Native renewal accepts the legacy login bridge only for the configured service. Synced timetable and terms have separate protected caches in the app. Grades stay in memory.
 
 Run `swift test --package-path Packages/SchoolSession` from the repository root. The fixtures and HTTP transport are synthetic and require no school account or network.

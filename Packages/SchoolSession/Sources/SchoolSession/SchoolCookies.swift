@@ -1,4 +1,5 @@
 import Foundation
+import WikiContract
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -17,13 +18,36 @@ public struct SchoolCookie: Codable, Sendable, Equatable, CustomStringConvertibl
         self.expires = expires
     }
 
-    // A browser may also return saved usernames, preferences and analytics cookies.
-    // Only the authentication and academic session identifiers may cross a restart.
-    var isSessionIdentifier: Bool {
+    // Session identifiers and routing hints have different roles. Neither a
+    // preference nor a cookie copied to the opposite host can cross a restart.
+    var retainedName: SchoolCookieName? {
+        guard let key = SchoolCookieName(rawValue: name), SchoolEndpoints.cleanPath(path) else { return nil }
         switch host {
-        case SchoolEndpoints.authHost: ["JSESSIONID", "SESSION", "CAS", "TGC", "CASTGC"].contains(name)
-        case SchoolEndpoints.academicHost: ["JSESSIONID", "SESSION"].contains(name)
-        default: false
+        case SchoolEndpoints.academicHost:
+            if (key == .javaSession || key == .session) && path.hasPrefix("/jsxsd/") { return key }
+            guard ["/", "/jsxsd", "/jsxsd/"].contains(path) else { return nil }
+            switch key {
+            case .academic, .teaching, .javaSession, .session, .serverID: return key
+            default: return nil
+            }
+        case SchoolEndpoints.authHost:
+            if (key == .javaSession || key == .session) &&
+                (path.hasPrefix("/authserver/") || path.hasPrefix("/lyuapServer/")) { return key }
+            guard ["/", "/authserver", "/authserver/", "/lyuapServer", "/lyuapServer/"].contains(path) else {
+                return nil
+            }
+            switch key {
+            case .javaSession, .session, .cas, .tgc, .casTGC, .sourceTGC, .route: return key
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+
+    var isSessionIdentifier: Bool {
+        switch retainedName {
+        case .serverID, .route, nil: false
+        default: true
         }
     }
 
@@ -51,7 +75,7 @@ struct SchoolCookieJar: Sendable {
     // Import into an empty jar so a cookie deleted in the browser stays deleted.
     static func browserSnapshot(_ items: [SchoolCookie], now: Date = Date()) throws -> Self {
         var jar = Self()
-        try jar.merge(items.filter(\.valid), now: now)
+        try jar.merge(items.filter { $0.valid && $0.retainedName != nil }, now: now)
         return jar
     }
 
@@ -59,10 +83,14 @@ struct SchoolCookieJar: Sendable {
         hasSession(for: SchoolEndpoints.probe) || hasSession(for: SchoolEndpoints.login)
     }
 
-    func authOnly() throws -> Self {
+    func forCASExchange() throws -> Self {
         var clean = Self()
         let now = Date()
-        try clean.merge(cookies.filter { $0.applies(to: SchoolEndpoints.login, now: now) }, now: now)
+        // Discard every academic session identifier. Keep the academic routing
+        // hint solely for the academic callback, never for the CAS request.
+        try clean.merge(cookies.filter {
+            $0.retainedName == .serverID || ($0.host == SchoolEndpoints.authHost && $0.retainedName != nil)
+        }, now: now)
         guard clean.hasSession(for: SchoolEndpoints.login, now: now) else { throw SchoolSyncError.sessionExpired }
         return clean
     }

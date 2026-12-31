@@ -3,6 +3,34 @@ import XCTest
 import WikiContract
 
 final class ContractTests: XCTestCase {
+    func testSchoolLoginDetailsAreBoundedAndRejectFreeText() throws {
+        let details = DiagnosticsEntry.SchoolLogin(reasons: [.browserComplete, .noAcademicCookie, .noAcademicCookie],
+            hostCount: 2, cookieNames: [.route, .serverID, .academic])
+        XCTAssertEqual(details.reasons, [.browserComplete, .noAcademicCookie])
+        XCTAssertEqual(details.cookieNames.map(\.rawValue), ["bzb_jsxsd", "route", "SERVERID"])
+        let entry = DiagnosticsEntry(timestamp: Date(timeIntervalSince1970: 0), appVersion: "1", commitShort: "abcdef1",
+            channel: .debug, osVersion: "17", action: .schoolLogin, outcome: .failure, durationMs: 5, schoolLogin: details)
+        let data = try JSONEncoder().encode(entry)
+        let decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(DiagnosticsEntry.self, from: data).schoolLogin, details)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var fields = try XCTUnwrap(object["schoolLogin"] as? [String: Any])
+        for key in ["reasons", "cookieNames"] {
+            var invalid = fields
+            invalid[key] = ["202499990001=untrusted"]
+            object["schoolLogin"] = invalid
+            XCTAssertThrowsError(try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object)))
+        }
+        fields["hostCount"] = 202499990001
+        object["schoolLogin"] = fields
+        let clamped = try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(clamped.schoolLogin?.hostCount, 0)
+        object["action"] = "launch"
+        XCTAssertNil(try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object)).schoolLogin)
+        object.removeValue(forKey: "schoolLogin")
+        XCTAssertNil(try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object)).schoolLogin)
+    }
+
     func testIndex() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "native", withExtension: "json"))
         let index = try JSONDecoder().decode(NativeIndex.self, from: Data(contentsOf: url))

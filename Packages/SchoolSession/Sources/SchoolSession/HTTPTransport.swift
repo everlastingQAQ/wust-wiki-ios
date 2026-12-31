@@ -122,6 +122,7 @@ enum SchoolEndpoints {
     static let service = URL(string: "https://bkjx.wust.edu.cn/jsxsd/")!
     static let login = URL(string: "https://auth.wust.edu.cn/authserver/login")!
         .appending(queryItems: [URLQueryItem(name: "service", value: service.absoluteString)])
+    static let legacyLoginPath = "/lyuapServer/login"
     static let logout = URL(string: "https://auth.wust.edu.cn/authserver/logout")!
     static let probe = service.appendingPathComponent("framework/blankPage.jsp")
     static let identity = service.appendingPathComponent("grxx/xsxx")
@@ -130,13 +131,23 @@ enum SchoolEndpoints {
     static let gradeQuery = service.appendingPathComponent("kscj/cjcx_query")
     static let gradeList = service.appendingPathComponent("kscj/cjcx_list")
 
+    static func cleanPath(_ path: String) -> Bool {
+        !path.contains("%") && !path.contains("\\") && !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+    }
+
+    // Inspect the original path before URL resolution can remove a dot segment.
+    static func redirect(_ location: String, from page: URL) -> URL? {
+        guard let raw = URLComponents(string: location), cleanPath(raw.percentEncodedPath) else { return nil }
+        return URL(string: location, relativeTo: page)?.absoluteURL
+    }
+
     static func allowed(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.fragment == nil,
               url.port == nil || url.port == 443,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath,
-              !path.contains("%"), !path.contains("\\"), !path.contains("..") else { return false }
+              cleanPath(path) else { return false }
         switch url.host {
-        case authHost: return path.hasPrefix("/authserver/")
+        case authHost: return path.hasPrefix("/authserver/") || path.hasPrefix("/lyuapServer/")
         case academicHost: return path.hasPrefix("/jsxsd/")
         default: return false
         }
@@ -152,9 +163,10 @@ enum SchoolEndpoints {
         return value
     }
 
-    static func isCASLogin(_ url: URL) -> Bool {
-        guard allowed(url), url.host == authHost, url.path == login.path else { return false }
-        return url.query == nil || URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ==
+    static func isCASLogin(_ url: URL, requireService: Bool = false) -> Bool {
+        guard allowed(url), url.host == authHost,
+              [login.path, legacyLoginPath].contains(url.path(percentEncoded: true)) else { return false }
+        return (!requireService && url.query == nil) || URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ==
             URLComponents(url: login, resolvingAgainstBaseURL: false)?.queryItems
     }
 
@@ -168,7 +180,7 @@ enum SchoolEndpoints {
 
     static func isLoginPage(_ url: URL) -> Bool {
         guard url.scheme == "https", url.port == nil || url.port == 443,
-              url.user == nil, url.password == nil else { return false }
+              url.user == nil, url.password == nil, cleanPath(url.path(percentEncoded: true)) else { return false }
         let path = url.path.lowercased().prefix { $0 != ";" }
         switch url.host {
         case authHost: return ["/authserver/login", "/lyuapserver/login"].contains(String(path))

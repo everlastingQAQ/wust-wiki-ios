@@ -28,9 +28,15 @@ public actor DiagnosticsRingBuffer {
 
     public func report(outcome: DiagnosticsEntry.Outcome? = nil) -> String {
         entries(outcome: outcome).map { entry in
-            [entry.timestampISO8601, entry.appVersion, entry.commitShort, entry.channel.rawValue,
-             entry.osVersion, entry.action.rawValue, entry.outcome.rawValue, String(entry.durationMs),
-             entry.requestId.uuidString].joined(separator: " ")
+            var fields = [entry.timestampISO8601, entry.appVersion, entry.commitShort, entry.channel.rawValue,
+                          entry.osVersion, entry.action.rawValue, entry.outcome.rawValue, String(entry.durationMs),
+                          entry.requestId.uuidString]
+            if let login = entry.schoolLogin {
+                fields.append("reason=" + login.reasons.map(\.rawValue).joined(separator: "|"))
+                fields.append("hostCount=\(login.hostCount)")
+                fields.append("cookies=" + login.cookieNames.map(\.rawValue).joined(separator: ","))
+            }
+            return fields.joined(separator: " ")
         }.joined(separator: "\n")
     }
 }

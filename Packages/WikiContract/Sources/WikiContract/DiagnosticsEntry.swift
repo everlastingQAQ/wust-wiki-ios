@@ -1,5 +1,12 @@
 import Foundation
 
+/// Finite vocabulary shared by the portal cookie policy and login diagnostics.
+public enum SchoolCookieName: String, Codable, Sendable {
+    case javaSession = "JSESSIONID", session = "SESSION"
+    case academic = "bzb_jsxsd", teaching = "bzb_njw", serverID = "SERVERID"
+    case cas = "CAS", tgc = "TGC", casTGC = "CASTGC", sourceTGC = "SOURCEID_TGC", route
+}
+
 public struct DiagnosticsEntry: Codable, Sendable {
     public enum Channel: String, Codable, Sendable { case debug, preview, release }
     public enum Action: String, Codable, Sendable {
@@ -10,6 +17,34 @@ public struct DiagnosticsEntry: Codable, Sendable {
     }
     public enum Outcome: String, Codable, Sendable, CaseIterable { case success, pending, failure }
 
+    /// No field accepts user, URL, cookie value or server-supplied text.
+    public struct SchoolLogin: Codable, Sendable, Equatable {
+        public enum Reason: String, Codable, Sendable {
+            case browserComplete, noAcademicCookie, probeRedirect, probeRejected, probeUnexpected
+            case casExchange, casLogin200, identityMismatch, verified
+            case challengeRequired, cancelled, credentialsRejected, expired, unavailable, rateLimited
+            case networkFailure, unsupportedResponse, storageFailure
+        }
+
+        public let reasons: [Reason]
+        public let hostCount: Int
+        public let cookieNames: [SchoolCookieName]
+
+        public init(reasons: [Reason], hostCount: Int, cookieNames: Set<SchoolCookieName>) {
+            var seen = Set<Reason>()
+            self.reasons = reasons.filter { seen.insert($0).inserted }
+            self.hostCount = (0...2).contains(hostCount) ? hostCount : 0
+            self.cookieNames = cookieNames.sorted { $0.rawValue.lowercased() < $1.rawValue.lowercased() }
+        }
+
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(reasons: fields.decode([Reason].self, forKey: .reasons),
+                          hostCount: fields.decode(Int.self, forKey: .hostCount),
+                          cookieNames: fields.decode(Set<SchoolCookieName>.self, forKey: .cookieNames))
+        }
+    }
+
     public let timestampISO8601, appVersion, commitShort: String
     public let channel: Channel
     public let osVersion: String
@@ -17,10 +52,11 @@ public struct DiagnosticsEntry: Codable, Sendable {
     public let outcome: Outcome
     public let durationMs: Int
     public let requestId: UUID
+    public let schoolLogin: SchoolLogin?
 
     public init(timestamp: Date, appVersion: String, commitShort: String, channel: Channel,
                 osVersion: String, action: Action, outcome: Outcome, durationMs: Int,
-                requestId: UUID = UUID()) {
+                requestId: UUID = UUID(), schoolLogin: SchoolLogin? = nil) {
         timestampISO8601 = ISO8601DateFormatter().string(from: timestamp)
         self.appVersion = Self.version(appVersion)
         self.commitShort = commitShort.count == 7 && commitShort.utf8.allSatisfy {
@@ -32,6 +68,7 @@ public struct DiagnosticsEntry: Codable, Sendable {
         self.outcome = outcome
         self.durationMs = (0...86_400_000).contains(durationMs) ? durationMs : 0
         self.requestId = requestId
+        self.schoolLogin = action == .schoolLogin ? schoolLogin : nil
     }
 
     private static func version(_ raw: String) -> String {
@@ -57,7 +94,8 @@ public struct DiagnosticsEntry: Codable, Sendable {
             action: fields.decode(Action.self, forKey: .action),
             outcome: fields.decode(Outcome.self, forKey: .outcome),
             durationMs: fields.decode(Int.self, forKey: .durationMs),
-            requestId: fields.decode(UUID.self, forKey: .requestId)
+            requestId: fields.decode(UUID.self, forKey: .requestId),
+            schoolLogin: fields.decodeIfPresent(SchoolLogin.self, forKey: .schoolLogin)
         )
     }
 }

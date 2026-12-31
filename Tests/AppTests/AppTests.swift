@@ -5,11 +5,26 @@ import WikiCore
 import WikiContract
 @testable import WUSTWiki
 
+private struct ExpiredPortalTransport: HTTPTransport {
+    func send(_ request: SchoolHTTPRequest) async throws -> SchoolHTTPResponse {
+        let html: String
+        switch request.url.path {
+        case "/jsxsd/framework/blankPage.jsp":
+            html = "<script languge='javascript'>window.location.href='https://auth.wust.edu.cn/lyuapServer/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2Fframework%2FblankPage.jsp'</script>"
+        case "/authserver/login":
+            html = "<title>统一身份认证</title>"
+        default: throw SchoolSyncError.unsupportedPortalResponse
+        }
+        return SchoolHTTPResponse(body: Data(html.utf8))
+    }
+}
+
 final class AppTests: XCTestCase {
     @MainActor
     private func schoolStore(_ folder: URL, credentials: any CredentialStore,
-                             network: AppSchoolTransport = AppSchoolTransport()) async throws -> AppStore {
-        let client = SchoolAuthClient(transport: network, verification: AppSchoolVerification())
+                             network: any HTTPTransport = AppSchoolTransport(),
+                             verification: any VerificationChallengeHandler = AppSchoolVerification()) async throws -> AppStore {
+        let client = SchoolAuthClient(transport: network, verification: verification)
         let session = SchoolSessionActor(client: client, credentials: credentials)
         let now = try XCTUnwrap(CampusCalendar.date("2026-09-07"))
         let store = AppStore(now: now, isUITest: true, persistence: LocalPersistence(directory: folder),
@@ -69,7 +84,7 @@ final class AppTests: XCTestCase {
         let fields = [
             "JSESSIONID=app; Path=/jsxsd; Secure; HttpOnly; Expires=Wed, 09 Jun 2038 10:18:14 GMT",
             "JSESSIONID=root; Path=/; Secure; HttpOnly",
-            "route=local; Path=/jsxsd; Secure; HttpOnly",
+            "SERVERID=local; Path=/; Secure; HttpOnly",
             "SESSION=parent; Domain=.wust.edu.cn; Path=/; Secure; HttpOnly"
         ]
         for field in fields {
@@ -86,6 +101,66 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(cookies.first { $0.value == "app" }?.expires)
         XCTAssertEqual(cookies.first { $0.value == "root" }?.path, "/")
         XCTAssertTrue(cookies.allSatisfy { $0.host == url.host })
+    }
+
+    @MainActor
+    func testBzbWebKitHandoffRecognizesBothCASPathsAndRetainsRouting() async throws {
+        let legacy = try XCTUnwrap(URL(string: "https://auth.wust.edu.cn/lyuapServer/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2F"))
+        let modern = try XCTUnwrap(URL(string: "https://auth.wust.edu.cn/authserver/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2F"))
+        let portal = try XCTUnwrap(URL(string: "https://bkjx.wust.edu.cn/jsxsd/framework/xsMain_new.jsp"))
+        let browser = VerificationBrowser()
+        let storage = browser.webView.configuration.websiteDataStore.httpCookieStore
+        var page = VerificationPage()
+        for url in [legacy, modern] {
+            XCTAssertTrue(SchoolAuthClient.allowsVerificationNavigation(to: url))
+            page.finish(at: url)
+            XCTAssertFalse(page.canConfirm)
+        }
+        for (url, field) in [
+            (portal, "bzb_jsxsd=portal-demo; Path=/jsxsd; HttpOnly"),
+            (portal, "SERVERID=server-demo|1|2; path=/"),
+            (modern, "JSESSIONID=auth-demo; Path=/authserver; Secure; HttpOnly"),
+            (modern, "route=route-demo; Path=/authserver")
+        ] {
+            let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": field], for: url)
+            let cookie = try XCTUnwrap(parsed.first)
+            if cookie.name == "bzb_jsxsd" { XCTAssertTrue(cookie.isHTTPOnly) }
+            await storage.setCookie(cookie)
+        }
+        page.finish(at: portal)
+        let landing = try XCTUnwrap(page.landing)
+        let snapshot = await browser.cookieSnapshot()
+        let confirmed = try XCTUnwrap(page.confirm(landing, at: portal, cookies: snapshot))
+        XCTAssertEqual(Set(confirmed.map(\.name)), ["bzb_jsxsd", "SERVERID", "JSESSIONID", "route"])
+        XCTAssertEqual(confirmed.first { $0.name == "bzb_jsxsd" }?.path, "/jsxsd")
+        XCTAssertEqual(confirmed.first { $0.name == "route" }?.host, modern.host)
+        XCTAssertFalse(page.canConfirm)
+    }
+
+    @MainActor
+    func testLoginFailureDiagnosticsShowSafeStagesWithoutCookieOrAccountValues() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let student = "202499990001"
+        let cookies = [
+            SchoolCookie(name: "bzb_jsxsd", value: "portal-test-value", host: "bkjx.wust.edu.cn", path: "/jsxsd"),
+            SchoolCookie(name: "SERVERID", value: "sticky-test-value", host: "bkjx.wust.edu.cn"),
+            SchoolCookie(name: "route", value: "routing-test-value", host: "auth.wust.edu.cn", path: "/authserver"),
+            SchoolCookie(name: "SOURCEID_TGC", value: "cas-test-value", host: "auth.wust.edu.cn"),
+            SchoolCookie(name: "student_\(student)", value: "ST-unrelated", host: "auth.wust.edu.cn")
+        ]
+        let store = try await schoolStore(folder, credentials: InMemoryCredentialStore(), network: ExpiredPortalTransport(),
+                                          verification: AppSchoolVerification(handoff: cookies))
+        let signedIn = await store.loginSchool(username: student, password: "password-test-value")
+        XCTAssertFalse(signedIn)
+        XCTAssertEqual(store.school.failure, .challengeRequired)
+        let report = await store.diagnostics.report(outcome: .failure)
+        XCTAssertTrue(report.contains("schoolLogin failure"))
+        XCTAssertTrue(report.contains("reason=browserComplete|probeRedirect|casExchange|casLogin200|challengeRequired"))
+        XCTAssertTrue(report.contains("hostCount=2 cookies=bzb_jsxsd,route,SERVERID,SOURCEID_TGC"))
+        for secret in cookies.map(\.value) + [student, "password-test-value", "service=", "wust.edu.cn", "blankPage.jsp"] {
+            XCTAssertFalse(report.contains(secret))
+        }
     }
 
     @MainActor
@@ -195,7 +270,8 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
                        Set(["courses.json", "grades.json"]))
         let report = await store.diagnostics.report()
-        for value in ["合成成绩", "合成教务课程", "JSESSIONID", scope.id.uuidString] {
+        XCTAssertTrue(report.contains("cookies=JSESSIONID"))
+        for value in ["合成成绩", "合成教务课程", "JSESSIONID=", "demo", scope.id.uuidString] {
             XCTAssertFalse(report.contains(value))
         }
     }

@@ -2,8 +2,10 @@ import Foundation
 import SchoolSession
 
 struct AppSchoolVerification: VerificationChallengeHandler {
+    var handoff = [SchoolCookie(name: "JSESSIONID", value: "demo", host: "bkjx.wust.edu.cn")]
+
     func handle(_ challenge: LoginChallenge, at url: URL, cookies: [SchoolCookie]) async throws -> LoginChallengeResponse {
-        .completed(cookies: [SchoolCookie(name: "JSESSIONID", value: "demo", host: "bkjx.wust.edu.cn")])
+        .completed(cookies: handoff)
     }
 }
 

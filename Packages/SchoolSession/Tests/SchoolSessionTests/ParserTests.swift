@@ -7,6 +7,21 @@ import XCTest
 final class ParserTests: XCTestCase {
     private let term = "2026-2027-1"
 
+    func testWUSTLegacyBlankPageRedirectWithLangugeTypo() throws {
+        for html in [PortalFixture.expired, PortalFixture.expired.replacingOccurrences(of: "languge", with: "LANGUGE"),
+                     PortalFixture.expired.replacingOccurrences(of: "languge", with: "language"),
+                     PortalFixture.expired.replacingOccurrences(of: "lyuapServer", with: "authserver")] {
+            let document = try PortalHTML.parse(html)
+            XCTAssertTrue(document.hasLoginRedirect)
+            XCTAssertTrue(document.requiresLogin)
+        }
+        for inert in ["<!-- \(PortalFixture.expired) -->", "<template>\(PortalFixture.expired)</template>",
+                      PortalFixture.expired.replacingOccurrences(of: "languge", with: "type='text/template' languge"),
+                      PortalFixture.expired.replacingOccurrences(of: "auth.wust.edu.cn", with: "auth.wust.edu.cn.invalid")] {
+            XCTAssertFalse(try PortalHTML.parse(inert).requiresLogin)
+        }
+    }
+
     func testStructuralLoginDetectionIgnoresInertMarkup() throws {
         let login = "<form action='/jsxsd/login'><input type=password></form>"
         let redirect = "top.location.href='https://auth.wust.edu.cn/authserver/login';"

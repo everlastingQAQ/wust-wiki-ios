@@ -10,6 +10,147 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
         .page("<table id='xjkpTable'><tr><td>学号：\(user)</td></tr></table>")
     }
 
+    func testBzbCandidatesProbeDirectlyBeforeCAS() async throws {
+        for name in ["bzb_jsxsd", "bzb_njw", "JSESSIONID", "SESSION"] {
+            for path in ["/jsxsd", "/"] {
+                let sessionID = SchoolCookie(name: name, value: "portal-demo", host: SchoolEndpoints.academicHost, path: path)
+                let items = [PortalFixture.route, PortalFixture.source, sessionID, PortalFixture.server]
+                let network = MockHTTPTransport([.page("")])
+                let actor = session(network, verification: MockVerification(.completed(cookies: items)))
+                let trace = SchoolLoginDiagnostics()
+                try await actor.loginInteractively(diagnostics: trace)
+                let requests = await network.requests
+                XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe])
+                let header = try XCTUnwrap(requests.first?.headers["Cookie"])
+                XCTAssertEqual(Set(header.components(separatedBy: "; ")), ["\(name)=portal-demo", "SERVERID=server-demo|1|2"])
+                let details = await trace.summary()
+                XCTAssertEqual(details.reasons, [.browserComplete, .verified])
+                XCTAssertEqual(details.hostCount, 2)
+            }
+        }
+    }
+
+    func testRoutingHintsAndWrongScopeCannotAuthorize() async {
+        let items = [
+            PortalFixture.server, PortalFixture.route,
+            SchoolCookie(name: "bzb_jsxsd", value: "demo", host: SchoolEndpoints.authHost),
+            SchoolCookie(name: "bzb_njw", value: "demo", host: SchoolEndpoints.academicHost, path: "/other"),
+            SchoolCookie(name: "bzb_jsxsd", value: "demo", host: SchoolEndpoints.academicHost, expires: .distantPast),
+            SchoolCookie(name: "SOURCEID_TGC", value: "demo", host: SchoolEndpoints.academicHost),
+            SchoolCookie(name: "bzb_jsxsd", value: "bad,value", host: SchoolEndpoints.academicHost)
+        ]
+        XCTAssertNil(SchoolAuthClient.verificationCookies(items))
+        let network = MockHTTPTransport([])
+        let actor = session(network, verification: MockVerification(.completed(cookies: items)))
+        let trace = SchoolLoginDiagnostics()
+        await expectFailure(.challengeRequired) { try await actor.loginInteractively(diagnostics: trace) }
+        let requests = await network.requests
+        XCTAssertTrue(requests.isEmpty)
+        let details = await trace.summary(failure: .challengeRequired)
+        XCTAssertEqual(details.reasons, [.browserComplete, .noAcademicCookie, .challengeRequired])
+        XCTAssertEqual(details.cookieNames, [.route, .serverID])
+    }
+
+    func testLegacyScriptIsConfirmedExpiryWithoutCAS() async {
+        let network = MockHTTPTransport([.page(PortalFixture.expired, cookie: PortalFixture.academicHeader)])
+        let handoff = MockVerification(.completed(cookies: [PortalFixture.server, PortalFixture.academic]))
+        let actor = session(network, verification: handoff)
+        let trace = SchoolLoginDiagnostics()
+        await expectFailure(.sessionExpired) { try await actor.loginInteractively(diagnostics: trace) }
+        let details = await trace.summary(failure: .sessionExpired)
+        XCTAssertEqual(details.reasons, [.browserComplete, .probeRedirect, .expired])
+        XCTAssertEqual(details.cookieNames, [.academic, .serverID])
+        XCTAssertEqual(details.hostCount, 1)
+        let requests = await network.requests
+        XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe])
+    }
+
+    func testIncompleteBrowserTapRetainsOnlyBoundedEvidence() async {
+        let trace = SchoolLoginDiagnostics()
+        let preference = SchoolCookie(name: "rememberMe", value: "202499990001", host: SchoolEndpoints.authHost)
+        for _ in 0..<3 { await trace.incompleteHandoff([preference, PortalFixture.server]) }
+        let details = await trace.summary(failure: .challengeCancelled)
+        XCTAssertEqual(details.reasons, [.noAcademicCookie, .cancelled])
+        XCTAssertEqual(details.cookieNames, [.serverID])
+        XCTAssertEqual(details.hostCount, 1)
+    }
+
+    func testExpiredBzbScriptRenewsThroughLegacyCASOnce() async throws {
+        let network = MockHTTPTransport([
+            .page(PortalFixture.expired, cookie: PortalFixture.academicHeader),
+            .redirect(PortalFixture.legacy), .redirect(PortalFixture.modern), .redirect(callback),
+            .page("", cookie: "bzb_jsxsd=fresh-demo; Path=/jsxsd; HttpOnly"), .page("")
+        ])
+        let store = InMemoryCredentialStore()
+        let handler = MockVerification(.completed(cookies: PortalFixture.handoff))
+        let actor = session(network, store: store, verification: handler)
+        let trace = SchoolLoginDiagnostics()
+        let scope = try await actor.loginInteractively(diagnostics: trace)
+        let requests = await network.requests
+        XCTAssertEqual(requests.map(\.url.absoluteString), [
+            SchoolEndpoints.probe.absoluteString, SchoolEndpoints.login.absoluteString, PortalFixture.legacy,
+            PortalFixture.modern, callback, SchoolEndpoints.probe.absoluteString
+        ])
+        XCTAssertTrue(requests.allSatisfy { $0.method == "GET" && $0.body == nil })
+        XCTAssertEqual(requests.map { $0.headers["Cookie"] }, [
+            "bzb_jsxsd=portal-demo; SERVERID=server-demo|1|2",
+            "route=route-demo; SOURCEID_TGC=source-demo", "SOURCEID_TGC=source-demo",
+            "route=route-demo; SOURCEID_TGC=source-demo", "SERVERID=server-demo|1|2",
+            "bzb_jsxsd=fresh-demo; SERVERID=server-demo|1|2"
+        ])
+        let saved = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)
+        XCTAssertTrue(saved.contains("fresh-demo"))
+        XCTAssertFalse(saved.contains("portal-demo"))
+        XCTAssertFalse(saved.contains("ST-synthetic"))
+        let details = await trace.summary()
+        XCTAssertEqual(details.reasons, [.browserComplete, .probeRedirect, .casExchange, .verified])
+        XCTAssertEqual(details.cookieNames, [.academic, .route, .serverID, .sourceTGC])
+    }
+
+    func testNativeLoginReceivesAcademicAndAuthStickyCookiesOnTheirOwnHosts() async throws {
+        let network = MockHTTPTransport([
+            .page(fixture("login"), cookie: PortalFixture.authHeader), .redirect(callback),
+            .page("", cookie: PortalFixture.academicHeader), .page(""), identity
+        ])
+        let actor = session(network)
+        try await actor.login(username: user, password: password)
+        let requests = await network.requests
+        let authCookies = try XCTUnwrap(requests[1].headers["Cookie"])
+        XCTAssertEqual(Set(authCookies.components(separatedBy: "; ")), ["JSESSIONID=auth-demo", "route=route-demo"])
+        XCTAssertNil(requests[2].headers["Cookie"])
+        XCTAssertEqual(requests.suffix(2).map { $0.headers["Cookie"] },
+                       Array(repeating: "bzb_jsxsd=portal-demo; SERVERID=server-demo|1|2", count: 2))
+    }
+
+    func testLegacyNavigationRequiresTrustedHostAndNativeBridgeRequiresExactService() async throws {
+        for address in [PortalFixture.legacy, PortalFixture.modern, "https://auth.wust.edu.cn/lyuapServer/continue"] {
+            let url = try XCTUnwrap(URL(string: address))
+            XCTAssertTrue(SchoolAuthClient.allowsVerificationNavigation(to: url))
+            XCTAssertFalse(SchoolAuthClient.canFinishVerification(at: url))
+        }
+        for address in [
+            "http://auth.wust.edu.cn/lyuapServer/login", "https://auth.wust.edu.cn.example.invalid/lyuapServer/login",
+            "https://other@auth.wust.edu.cn/lyuapServer/login", "https://auth.wust.edu.cn:444/lyuapServer/login",
+            "https://auth.wust.edu.cn/lyuapServer/./login", "https://auth.wust.edu.cn/lyuapServer/../authserver/login",
+            "https://auth.wust.edu.cn/lyuapServer/%2E%2E/authserver/login", "https://auth.wust.edu.cn/lyuapServer2/login"
+        ] {
+            XCTAssertFalse(SchoolAuthClient.allowsVerificationNavigation(to: try XCTUnwrap(URL(string: address))))
+        }
+        for target in ["/lyuapServer/other", "/lyuapServer/login?service=other", "/lyuapServer/../authserver/login",
+                       PortalFixture.legacy + "&service=other", PortalFixture.legacy + "&ticket=ST-other"] {
+            let network = MockHTTPTransport([.redirect(target)])
+            let actor = session(network)
+            await expectFailure(.unsupportedPortalResponse) { try await actor.login(username: user, password: password) }
+            let requests = await network.requests
+            XCTAssertEqual(requests.count, 1)
+        }
+        let loop = MockHTTPTransport([.redirect(PortalFixture.legacy), .redirect(PortalFixture.modern), .redirect(PortalFixture.legacy)])
+        let actor = session(loop, verification: MockVerification(.completed(cookies: [PortalFixture.source])))
+        await expectFailure(.unsupportedPortalResponse) { try await actor.loginInteractively() }
+        let requests = await loop.requests
+        XCTAssertEqual(requests.count, 3)
+    }
+
     func testDirectLoginUsesCASFieldsAndAnIsolatedCookieJar() async throws {
         let store = InMemoryCredentialStore()
         let network = MockHTTPTransport([
@@ -90,7 +231,7 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
         let actor = session(network, store: store, verification: handler)
         let scope = try await actor.loginInteractively()
         let requests = await network.requests
-        XCTAssertEqual(requests.map { $0.headers["Cookie"] }, ["JSESSIONID=valid; route=server"])
+        XCTAssertEqual(requests.map { $0.headers["Cookie"] }, ["JSESSIONID=valid"])
         let saved = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)
         XCTAssertFalse(saved.contains("route"))
         for items in [[], invalid, [route], [SchoolCookie(name: "JSESSIONID", value: "x", host: host, path: "/jsxsd2")]] {

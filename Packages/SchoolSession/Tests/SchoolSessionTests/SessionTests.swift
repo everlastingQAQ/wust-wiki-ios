@@ -23,6 +23,112 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         MockVerification(.completed(cookies: [casCookie(), schoolCookie("original")]))
     }
 
+    func testBzbAndStickyCookiesSurviveRestoreWithStrictHostIsolation() async throws {
+        struct Snapshot: Decodable { let cookies: [SchoolCookie] }
+        for name in ["bzb_jsxsd", "bzb_njw"] {
+            let academic = SchoolCookie(name: name, value: "academic-value", host: SchoolEndpoints.academicHost, path: "/jsxsd")
+            let retained = [academic, PortalFixture.server, PortalFixture.route, PortalFixture.source, casCookie()]
+            let ignored = [
+                SchoolCookie(name: "rememberUser", value: "202499990001", host: SchoolEndpoints.academicHost),
+                SchoolCookie(name: "route", value: "wrong-host", host: SchoolEndpoints.academicHost),
+                SchoolCookie(name: "ticket", value: "ST-not-storable", host: SchoolEndpoints.authHost)
+            ]
+            let store = InMemoryCredentialStore()
+            let handler = MockVerification(.completed(cookies: retained + ignored))
+            let first = session(MockHTTPTransport([.page("")]), store: store, verification: handler)
+            let scope = try await first.loginInteractively()
+            let data = try XCTUnwrap(store.load(for: scope))
+            let saved = try JSONDecoder().decode(Snapshot.self, from: data)
+            XCTAssertEqual(saved.cookies, retained)
+            let network = MockHTTPTransport([.page(fixture("timetable"), cookie: "SERVERID=rotated; path=/"), .page("")])
+            let restored = session(network, store: store)
+            try await restored.restore(scope)
+            _ = try await restored.fetchTerms(scope: scope)
+            let requests = await network.requests
+            XCTAssertEqual(requests.map { $0.headers["Cookie"] }, [
+                "\(name)=academic-value; SERVERID=server-demo|1|2", "\(name)=academic-value; SERVERID=rotated"
+            ])
+            let updated = try JSONDecoder().decode(Snapshot.self, from: XCTUnwrap(store.load(for: scope)))
+            var jar = SchoolCookieJar()
+            try jar.merge(updated.cookies)
+            XCTAssertEqual(jar.header(for: SchoolEndpoints.login), "route=route-demo; CASTGC=synthetic-cas; SOURCEID_TGC=source-demo")
+            XCTAssertEqual(jar.header(for: SchoolEndpoints.probe), "\(name)=academic-value; SERVERID=rotated")
+        }
+    }
+
+    func testStickyCookiesCannotMaskMissingOrDeletedBzbSession() async throws {
+        struct Snapshot: Encodable { let scope: SchoolAccountScope; let cookies: [SchoolCookie] }
+        let scope = SchoolAccountScope(generation: 1)
+        for items in [[PortalFixture.server, PortalFixture.route, PortalFixture.source],
+                      [PortalFixture.academic, SchoolCookie(name: "SERVERID", value: "wrong", host: SchoolEndpoints.authHost)],
+                      [PortalFixture.academic, SchoolCookie(name: "route", value: "x,bad", host: SchoolEndpoints.authHost)]] {
+            let store = InMemoryCredentialStore()
+            store.save(try JSONEncoder().encode(Snapshot(scope: scope, cookies: items)), for: scope)
+            let actor = session(MockHTTPTransport([]), store: store)
+            await expectFailure(.sessionExpired) { try await actor.restore(scope) }
+            XCTAssertNil(store.load(for: scope))
+        }
+        for response in [SchoolHTTPResponse.page(fixture("timetable"), cookie: "bzb_jsxsd=gone; Max-Age=0; Path=/jsxsd"),
+                         .page(PortalFixture.expired, cookie: PortalFixture.academicHeader)] {
+            let store = InMemoryCredentialStore()
+            let handler = MockVerification(.completed(cookies: [PortalFixture.academic, PortalFixture.server, PortalFixture.route]))
+            let network = MockHTTPTransport([.page(""), response])
+            let actor = session(network, store: store, verification: handler)
+            let current = try await actor.loginInteractively()
+            await expectFailure(.sessionExpired) { _ = try await actor.fetchTerms(scope: current) }
+            let requests = await network.requests
+            XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe, SchoolEndpoints.timetable])
+            XCTAssertNil(store.load(for: current))
+        }
+    }
+
+    func testLegacyScriptTriggersFirstReadRecoveryWithoutFollowingItsServiceURL() async throws {
+        let network = MockHTTPTransport([
+            .page(""), .page(PortalFixture.expired), .redirect(callback),
+            .page("", cookie: "bzb_jsxsd=recovered; Path=/jsxsd; HttpOnly"), .page(""),
+            .page(fixture("timetable")), .page("")
+        ])
+        let handler = MockVerification(.completed(cookies: PortalFixture.handoff))
+        let actor = session(network, verification: handler)
+        let scope = try await actor.loginInteractively()
+        let terms = try await actor.fetchTerms(scope: scope)
+        XCTAssertEqual(terms.count, 2)
+        let requests = await network.requests
+        XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe, SchoolEndpoints.timetable, SchoolEndpoints.login,
+                                            try XCTUnwrap(URL(string: callback)), SchoolEndpoints.probe,
+                                            SchoolEndpoints.timetable, SchoolEndpoints.calendar])
+        XCTAssertTrue(requests.suffix(3).allSatisfy { $0.headers["Cookie"] == "bzb_jsxsd=recovered; SERVERID=server-demo|1|2" })
+    }
+
+    func testLoginDiagnosticReasonsDoNotExposeValuesOrAccountData() async throws {
+        let trace = SchoolLoginDiagnostics()
+        let student = "202499990001"
+        let hidden = SchoolCookie(name: "id_\(student)", value: "secret-value", host: SchoolEndpoints.academicHost)
+        let handler = MockVerification(.completed(cookies: PortalFixture.handoff + [hidden]))
+        let network = MockHTTPTransport([
+            .page("<div id=slider></div>"), .page(PortalFixture.expired),
+            .page("<title>统一身份认证</title>", cookie: PortalFixture.authHeader)
+        ])
+        let actor = session(network, verification: handler)
+        await expectFailure(.challengeRequired) {
+            try await actor.login(username: student, password: "password-demo", diagnostics: trace)
+        }
+        let details = await trace.summary(failure: .challengeRequired)
+        let ring = DiagnosticsRingBuffer()
+        let entry = DiagnosticsEntry(timestamp: .distantPast, appVersion: "1.0", commitShort: "abcdef0", channel: .debug,
+            osVersion: "17.0", action: .schoolLogin, outcome: .failure, durationMs: 0, schoolLogin: details)
+        await ring.append(entry)
+        let report = await ring.report(outcome: .failure)
+        XCTAssertTrue(report.contains("reason=browserComplete|probeRedirect|casExchange|casLogin200|challengeRequired"))
+        XCTAssertTrue(report.contains("hostCount=2 cookies=bzb_jsxsd,JSESSIONID,route,SERVERID,SOURCEID_TGC"))
+        let encoded = String(decoding: try JSONEncoder().encode(entry), as: UTF8.self)
+        for secret in PortalFixture.handoff.map(\.value) + [student, "auth-demo", "password-demo", "secret-value",
+                "wust.edu.cn", "lyuapServer", "service=", "blankPage.jsp", "ST-", "id_"] {
+            XCTAssertFalse(report.contains(secret))
+            XCTAssertFalse(encoded.contains(secret))
+        }
+    }
+
     func testInertLoginMarkupKeepsCredentials() async throws {
         let snippets = [
             "<!-- <input type='password'> -->",

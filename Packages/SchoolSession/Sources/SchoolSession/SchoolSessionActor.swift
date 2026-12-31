@@ -51,7 +51,7 @@ public actor SchoolSessionActor {
         generation = saved.generation
         scope = saved
         guard let data, let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data), snapshot.scope == saved,
-              snapshot.cookies.allSatisfy(\.isSessionIdentifier),
+              snapshot.cookies.allSatisfy({ $0.retainedName != nil && !$0.value.isEmpty }),
               (try? jar.merge(snapshot.cookies)) != nil, jar.hasSession(for: SchoolEndpoints.probe) else {
             try expire(saved)
             throw SchoolSyncError.sessionExpired
@@ -64,16 +64,19 @@ public actor SchoolSessionActor {
     }
 
     @discardableResult
-    public func login(username: String, password: String, preferPasskey: Bool = false) async throws -> SchoolAccountScope {
-        try await start(username: username, password: password, preferPasskey: preferPasskey)
+    public func login(username: String, password: String, preferPasskey: Bool = false,
+                      diagnostics: SchoolLoginDiagnostics? = nil) async throws -> SchoolAccountScope {
+        try await start(username: username, password: password, preferPasskey: preferPasskey, diagnostics: diagnostics)
     }
 
     @discardableResult
-    public func loginInteractively(preferPasskey: Bool = false) async throws -> SchoolAccountScope {
-        try await start(username: nil, password: nil, preferPasskey: preferPasskey)
+    public func loginInteractively(preferPasskey: Bool = false,
+                                   diagnostics: SchoolLoginDiagnostics? = nil) async throws -> SchoolAccountScope {
+        try await start(username: nil, password: nil, preferPasskey: preferPasskey, diagnostics: diagnostics)
     }
 
-    private func start(username: String?, password: String?, preferPasskey: Bool) async throws -> SchoolAccountScope {
+    private func start(username: String?, password: String?, preferPasskey: Bool,
+                       diagnostics: SchoolLoginDiagnostics?) async throws -> SchoolAccountScope {
         guard !Task.isCancelled else { throw SchoolSyncError.cancelled }
         try logout()
         guard generation < UInt64.max else { throw SchoolSyncError.storageFailure }
@@ -81,7 +84,7 @@ public actor SchoolSessionActor {
         let candidate = SchoolAccountScope(generation: generation)
         scope = candidate
         state = .authenticating
-        let newConnection = SchoolConnection(client: client)
+        let newConnection = SchoolConnection(client: client, diagnostics: diagnostics)
         let task = Task {
             try await newConnection.login(username: username, password: password, preferPasskey: preferPasskey)
             return await newConnection.jar
@@ -197,7 +200,7 @@ public actor SchoolSessionActor {
     }
 
     private func save(_ jar: SchoolCookieJar, for scope: SchoolAccountScope) throws {
-        let snapshot = Snapshot(scope: scope, cookies: jar.cookies.filter(\.isSessionIdentifier))
+        let snapshot = Snapshot(scope: scope, cookies: jar.cookies.filter { $0.retainedName != nil })
         guard let data = try? JSONEncoder().encode(snapshot) else { throw SchoolSyncError.storageFailure }
         try check(scope)
         do {

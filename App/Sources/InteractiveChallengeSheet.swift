@@ -11,9 +11,11 @@ final class InteractiveChallengeHandler: VerificationChallengeHandler {
         let challenge: LoginChallenge
         let url: URL
         let cookies: [SchoolCookie]
+        let diagnostics: SchoolLoginDiagnostics?
     }
 
     private(set) var prompt: Prompt?
+    @ObservationIgnored var diagnostics: SchoolLoginDiagnostics?
     @ObservationIgnored private var pending: CheckedContinuation<LoginChallengeResponse, Never>?
 
     func handle(_ challenge: LoginChallenge, at url: URL,
@@ -21,7 +23,7 @@ final class InteractiveChallengeHandler: VerificationChallengeHandler {
         guard pending == nil, SchoolAuthClient.allowsVerificationNavigation(to: url) else {
             throw SchoolSyncError.challengeRequired
         }
-        let next = Prompt(challenge: challenge, url: url, cookies: cookies)
+        let next = Prompt(challenge: challenge, url: url, cookies: cookies, diagnostics: diagnostics)
         let id = next.id
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -88,7 +90,7 @@ struct InteractiveChallengeSheet: View {
                         completing = true
                         Task {
                             defer { completing = false }
-                            guard let cookies = await browser.sessionCookies() else { return }
+                            guard let cookies = await browser.sessionCookies(diagnostics: prompt.diagnostics) else { return }
                             handler.resolve(prompt.id, with: .completed(cookies: cookies))
                         }
                     }
@@ -196,7 +198,7 @@ final class VerificationBrowser: NSObject, ObservableObject, WKNavigationDelegat
         return request
     }
 
-    func sessionCookies() async -> [SchoolCookie]? {
+    func sessionCookies(diagnostics: SchoolLoginDiagnostics?) async -> [SchoolCookie]? {
         guard let landing = page.landing else { return nil }
         guard landing.url == webView.url else {
             page.start()
@@ -204,7 +206,9 @@ final class VerificationBrowser: NSObject, ObservableObject, WKNavigationDelegat
         }
         let cookies = await cookieSnapshot()
         guard !Task.isCancelled else { return nil }
-        return page.confirm(landing, at: webView.url, cookies: cookies)
+        let confirmed = page.confirm(landing, at: webView.url, cookies: cookies)
+        if confirmed == nil, page.landing == landing { await diagnostics?.incompleteHandoff(cookies) }
+        return confirmed
     }
 
     func cookieSnapshot() async -> [SchoolCookie] {

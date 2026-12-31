@@ -69,6 +69,20 @@ func casCookie() -> SchoolCookie {
     SchoolCookie(name: "CASTGC", value: "synthetic-cas", host: "auth.wust.edu.cn", path: "/authserver")
 }
 
+// Public WUST response shapes with entirely synthetic cookie values.
+enum PortalFixture {
+    static let legacy = "https://auth.wust.edu.cn/lyuapServer/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2F"
+    static let modern = "https://auth.wust.edu.cn/authserver/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2F"
+    static let expired = "<script languge='javascript'>window.location.href='https://auth.wust.edu.cn/lyuapServer/login?service=https%3A%2F%2Fbkjx.wust.edu.cn%2Fjsxsd%2Fframework%2FblankPage.jsp'</script>"
+    static let academic = SchoolCookie(name: "bzb_jsxsd", value: "portal-demo", host: SchoolEndpoints.academicHost, path: "/jsxsd")
+    static let server = SchoolCookie(name: "SERVERID", value: "server-demo|1|2", host: SchoolEndpoints.academicHost)
+    static let route = SchoolCookie(name: "route", value: "route-demo", host: SchoolEndpoints.authHost, path: "/authserver")
+    static let source = SchoolCookie(name: "SOURCEID_TGC", value: "source-demo", host: SchoolEndpoints.authHost)
+    static let handoff = [route, server, source, academic]
+    static let academicHeader = "bzb_jsxsd=portal-demo; Path=/jsxsd; HttpOnly, SERVERID=server-demo|1|2; path=/"
+    static let authHeader = "JSESSIONID=auth-demo; Path=/authserver; Secure; HttpOnly, route=route-demo; Path=/authserver"
+}
+
 struct MockEncryption: CASPasswordEncrypting {
     func encrypt(_ plaintext: Data, key: Data, iv: Data) throws -> Data {
         guard iv.count == 16, plaintext.count > 64, key == Data("0123456789abcdef".utf8) else {
