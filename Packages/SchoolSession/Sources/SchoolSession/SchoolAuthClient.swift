@@ -50,6 +50,11 @@ actor SchoolConnection {
     let client: SchoolAuthClient
     private(set) var jar: SchoolCookieJar
     private(set) var diagnostics: SchoolLoginDiagnostics?
+    /// The cookies that last produced an accepted academic page. A later format error does not
+    /// make them wrong, and a candidate that never opened a page is not among them.
+    private(set) var confirmedJar: SchoolCookieJar?
+    /// Set only once a response from the expected address was accepted by the cookie policy.
+    private(set) var lastStatus: Int?
 
     // Confined to one live login and its first read. Neither value enters a snapshot.
     private struct Bootstrap {
@@ -66,22 +71,46 @@ actor SchoolConnection {
 
     func request(_ url: URL, form: [String: String]? = nil, referer: URL? = nil,
                  authenticating: Bool = false) async throws -> SchoolHTTPResponse {
+        try await send(SchoolHTTPRequest(url: url, form: form, cookie: jar.header(for: url), referer: referer),
+                       authenticating: authenticating)
+    }
+
+    func request(_ url: URL, fields: [SchoolFormField]?, referer: URL? = nil) async throws -> SchoolHTTPResponse {
+        try await send(SchoolHTTPRequest(url: url, fields: fields, cookie: jar.header(for: url), referer: referer),
+                       authenticating: false)
+    }
+
+    func confirmCookies() { confirmedJar = jar }
+
+    private func send(_ request: SchoolHTTPRequest, authenticating: Bool) async throws -> SchoolHTTPResponse {
+        let url = request.url
+        lastStatus = nil
         try Task.checkCancellation()
-        guard SchoolEndpoints.allowed(url) else { throw SchoolSyncError.unsupportedPortalResponse }
-        let request = SchoolHTTPRequest(url: url, form: form, cookie: jar.header(for: url), referer: referer)
-        let response = try await client.transport.send(request)
+        guard SchoolEndpoints.allowed(url) else { throw SchoolSyncError.at(.trust) }
+        let response: SchoolHTTPResponse
+        do {
+            response = try await client.transport.send(request)
+        } catch SchoolSyncError.unsupportedPortalResponse {
+            throw SchoolSyncError.at(.trust)
+        }
         try Task.checkCancellation()
+        SchoolSyncTrace.current?.received(response.status)
         switch response.status {
         case 200, 301, 302, 303, 307, 308:
-            try jar.receive(response, at: url)
+            do { try jar.receive(response, at: url) } catch { throw SchoolSyncError.at(.trust, .sanitized(error)) }
+            lastStatus = response.status
             if response.header("Set-Cookie") != nil { await diagnostics?.record(in: jar) }
             return response
         case 401, 403:
             if url == SchoolEndpoints.probe { await diagnostics?.record(.probeRejected, in: jar) }
             throw authenticating ? SchoolSyncError.invalidCredentials : SchoolSyncError.sessionExpired
         case 429: throw SchoolSyncError.rateLimited
-        case 408, 500...599: throw SchoolSyncError.networkFailure
-        default: throw SchoolSyncError.unsupportedPortalResponse
+        case 408, 500...599:
+            lastStatus = response.status
+            throw SchoolSyncError.at(response.status == 503 ? .maintenance : .status, .networkFailure)
+        default:
+            lastStatus = response.status
+            throw SchoolSyncError.at(.status)
         }
     }
 
@@ -127,6 +156,8 @@ actor SchoolConnection {
         let validated = try await candidate.exchange(context)
         try Task.checkCancellation()
         jar = validated
+        // The exchange has just opened the academic probe with exactly these cookies.
+        confirmCookies()
     }
 
     private func exchange(_ context: Bootstrap) async throws -> SchoolCookieJar {

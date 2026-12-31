@@ -82,6 +82,141 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    private func grade(_ code: String, _ term: String, credit: String = "2", _ point: String,
+                       _ kind: GradeAttemptType = .regular, replacing: String? = nil) -> LocalGradeEntry {
+        LocalGradeEntry(term: term, code: code, name: code, credit: credit, point: point, attemptType: kind,
+                        replacementTerm: replacing)
+    }
+
+    func testTiedAttemptsNeverDependOnTheirOrder() throws {
+        let low = grade("DEMO", "2026-2027-1", "1")
+        let high = grade("DEMO", "2026-2027-1", "4")
+        let other = grade("OTHER", "2026-2027-1", "3")
+        for rows in [[low, high, other], [high, other, low], [other, high, low]] {
+            let summary = GPACalculator.summarize(rows)
+            XCTAssertEqual(summary.allAttempts?.count, 3)
+            XCTAssertNil(summary.latestAttempt)
+            XCTAssertEqual(summary.latestIDs, [other.id])
+            XCTAssertEqual(summary.unresolved.map(Set.init), [[low.id, high.id]])
+        }
+        let pair = GPACalculator.summarize([high, low])
+        XCTAssertEqual(pair.allAttempts?.gpa, Decimal(string: "2.5"))
+
+        // Equal results need no decision, and exactly one of them counts.
+        let same = GPACalculator.summarize([low, grade("DEMO", "2026-2027-1", "1")])
+        XCTAssertTrue(same.unresolved.isEmpty)
+        XCTAssertEqual(same.latestIDs.count, 1)
+        XCTAssertEqual(same.latestAttempt?.count, 1)
+        // A replacement wins its term. Its placeholder for “none” does not.
+        let retake = grade("DEMO", "2026-2027-1", "2", .retake, replacing: "—")
+        XCTAssertEqual(GPACalculator.summarize([high, retake, low]).latestIDs, [retake.id])
+        let later = grade("DEMO", "2025-2026-2", "3", .makeup, replacing: "2026-2027-2")
+        XCTAssertEqual(GPACalculator.summarize([later, high]).latestIDs, [later.id])
+        // Rows without a code cannot be repeats of each other.
+        let blank = [grade(" ", "2026-2027-1", "1"), grade("", "2026-2027-1", "4")]
+        XCTAssertEqual(GPACalculator.summarize(blank).latestIDs, Set(blank.map(\.id)))
+        // An unreadable semester leaves the course undecided instead of sorting text.
+        let odd = GPACalculator.summarize([low, grade("DEMO", "2026秋", "4")])
+        XCTAssertEqual(odd.unresolved.first?.count, 2)
+        // Zero is a result. A missing point or credit is not.
+        let zero = grade("ZERO", "2026-2027-1", "0")
+        let mixed = GPACalculator.summarize([zero, grade("X", "2026-2027-1", credit: "0", "4"), grade("Y", "2026-2027-1", "")])
+        XCTAssertEqual(mixed.latestIDs, [zero.id])
+        XCTAssertEqual(mixed.allAttempts?.gpa, 0)
+        XCTAssertEqual(mixed.skipped.count, 2)
+    }
+
+    func testSummaryOfTheLargestGradeListIsLinear() {
+        func time(_ count: Int) -> Duration {
+            let rows = (0..<count).map { grade("C\($0 / 2)", "2026-2027-1", "\($0 % 5)", $0 % 2 == 0 ? .regular : .retake) }
+            return ContinuousClock().measure { XCTAssertEqual(GPACalculator.summarize(rows).latestIDs.count, count / 2) }
+        }
+        _ = time(64)
+        // Eight times the rows may take far more than eight times as long on a busy machine, but not 64 times.
+        XCTAssertLessThan(time(4_096), max(time(512) * 40, .milliseconds(400)))
+    }
+
+    func testRangesWithWordsAndSpaces() {
+        let weeks: [(String, [Int]?)] = [
+            ("1至3周", [1, 2, 3]), ("第 1 至 第 3 周", [1, 2, 3]), (" 1 - 3 周 ", [1, 2, 3]),
+            ("1 2周", nil), ("26周", nil), ("0-3周", nil), ("1-26周", nil), ("另行通知", nil), ("1-3周,待定", nil), ("", nil)
+        ]
+        for (raw, expected) in weeks { XCTAssertEqual(ScheduleParser.teachingWeeks(raw), expected, raw) }
+        XCTAssertEqual(ScheduleParser.parseSections("01-02,5,6,11-12"), [[1, 2], [5], [6], [11, 12]])
+        XCTAssertEqual(ScheduleParser.parseSections(" 01 至 02 "), [[1, 2]])
+        for raw in ["31", "1-31", "0-2", "1 2", "待定"] { XCTAssertNil(ScheduleParser.parseSections(raw), raw) }
+        XCTAssertEqual(ScheduleParser.compact(" 1 - 2 节 3 4 "), "1-2节3 4")
+    }
+
+    func testImportRejectsSchoolRowsAndCountsClashesWithThem() throws {
+        let term = "2026-2027-1"
+        func course(_ name: String, _ source: CourseSource, id: UUID = UUID(), day: Int = 1) throws -> LocalCourse {
+            try LocalCourse(id: id, name: name, day: day, startSection: 1, endSection: 2, weeksRaw: "1-8周",
+                            parsedWeeks: Array(1...8), campus: .huangjiahu, termId: term, source: source)
+        }
+        func file(_ rows: [LocalCourse]) throws -> Data {
+            try JSONEncoder().encode(ScheduleExportBundle(exportedAtISO8601: "2026-09-07T00:00:00Z", termId: term,
+                                                          campus: .huangjiahu, courses: rows))
+        }
+        let school = try course("教务课", .schoolSynced)
+        XCTAssertThrowsError(try ScheduleImportEngine.preview(data: file([course("甲", .manual), school]), existing: [],
+                                                              targetTerm: term, campus: .huangjiahu)) {
+            XCTAssertEqual($0 as? ScheduleImportEngine.Failure, .schoolRows)
+        }
+        // A copied identifier neither hides the new row nor merges it with the school's.
+        let twin = try course("自己的课", .manual, id: school.id)
+        let clear = try course("空闲的课", .manual, day: 2)
+        let elsewhere = try LocalCourse(name: "别的学期", day: 2, startSection: 1, endSection: 2, weeksRaw: "1-8周",
+                                        parsedWeeks: Array(1...8), campus: .huangjiahu, termId: "2025-2026-2",
+                                        source: .schoolSynced)
+        let preview = try ScheduleImportEngine.preview(data: file([twin, clear]), existing: [], school: [school, elsewhere],
+                                                       targetTerm: term, campus: .huangjiahu)
+        XCTAssertEqual(preview.newCount, 2)
+        XCTAssertEqual(preview.duplicateCount, 0)
+        XCTAssertEqual(preview.conflictingIDs, [twin.id])
+        XCTAssertTrue(preview.courses.allSatisfy { $0.source == .imported })
+    }
+
+    func testMergedLessonsKeepRowsThatShareAnIdentifier() throws {
+        let id = UUID()
+        let rows = try [CourseSource.manual, .schoolSynced].map { source in
+            try LocalCourse(id: id, name: "示例", day: 1, startSection: 11, endSection: 12, weeksRaw: "1", parsedWeeks: [1],
+                            campus: .huangjiahu, termId: "2026-2027-1", source: source)
+        }
+        let lessons = TodayAgendaEngine.lessons(courses: rows, week: 1, day: 1,
+                                                campusTimes: Array(repeating: ["08:00", "08:45"], count: 10))
+        XCTAssertEqual(Set(lessons.map(\.id)).count, 2)
+        // The campus publishes ten sections. Later ones never get an invented time.
+        XCTAssertTrue(lessons.allSatisfy { $0.clockRange == nil && $0.status == .untimed && $0.hasConflict })
+    }
+
+    func testSchoolSyncReportShowsStagesAndNothingElse() async {
+        let ring = DiagnosticsRingBuffer()
+        let attempt = UUID()
+        let sync = DiagnosticsEntry.SchoolSync(stage: .scheduleTemplate, reason: .repeatedHidden, httpStatus: 200,
+                                               flags: [.form: true, .template: false], markers: [.previousRetained])
+        for (action, outcome) in [(DiagnosticsEntry.Action.schoolTerms, DiagnosticsEntry.Outcome.success),
+                                  (.schoolSchedule, .failure)] {
+            await ring.append(DiagnosticsEntry(timestamp: Date(timeIntervalSince1970: 0), appVersion: "1.0",
+                commitShort: "abcdef0", channel: .debug, osVersion: "17", action: action, outcome: outcome,
+                durationMs: 5, requestId: attempt, schoolSync: outcome == .failure ? sync : nil))
+        }
+        let failure = await ring.report(outcome: .failure)
+        XCTAssertTrue(failure.hasSuffix("""
+            stage=scheduleTemplate reason=repeatedHidden status=200 form=present term=notChecked \
+            explicitSelection=notChecked template=absent weekControl=notChecked weekLabel=notChecked grid=notChecked \
+            gradeTable=notChecked result=previousRetained
+            """), failure)
+        let report = await ring.report()
+        XCTAssertEqual(report.components(separatedBy: attempt.uuidString.prefix(8)).count, 3, report)
+        for _ in 0..<200 {
+            await ring.append(DiagnosticsEntry(timestamp: Date(timeIntervalSince1970: 0), appVersion: "1.0",
+                commitShort: "abcdef0", channel: .debug, osVersion: "17", action: .launch, outcome: .success, durationMs: 0))
+        }
+        let later = await ring.report()
+        XCTAssertFalse(later.contains("stage="))
+    }
+
     func testLoginDiagnosticReportKeepsNamesSortedAndFiltersByOutcome() async {
         let ring = DiagnosticsRingBuffer()
         let details = DiagnosticsEntry.SchoolLogin(reasons: [.noAcademicCookie, .casExchange, .casLogin200],

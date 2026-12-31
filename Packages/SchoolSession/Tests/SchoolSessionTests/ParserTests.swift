@@ -53,7 +53,7 @@ final class ParserTests: XCTestCase {
             with: "<select name=\"xnxq01id\"><option value=''>请选择</option>")
         XCTAssertEqual(try SchoolParsers.terms(optional), try SchoolParsers.terms(timetable))
         let repeated = timetable.replacingOccurrences(of: "</form>", with: "<input type=hidden name=csrf></form>")
-        XCTAssertThrowsError(try SchoolParsers.terms(repeated)) {
+        XCTAssertThrowsError(try SchoolParsers.timetableRequest(PortalHTML.parse(repeated), termId: term)) {
             XCTAssertEqual($0 as? SchoolSyncError, .unsupportedPortalResponse)
         }
         XCTAssertThrowsError(try SchoolHTTPResponse(body: Data([0xbd, 0xcc, 0xce, 0xf1])).text()) {

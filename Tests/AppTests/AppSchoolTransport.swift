@@ -42,7 +42,7 @@ actor AppSchoolTransport: HTTPTransport {
         case "blankPage.jsp": text = ""
         case "xskb_list.do" where request.method == "GET":
             text = """
-            <form id="Form1" method="post"><select name="xnxq01id"><option value="2026-2027-1">秋</option></select>
+            <form id="Form1" method="post"><select name="xnxq01id"><option value="2026-2027-1" selected>秋</option></select>
             <input type="hidden" name="kbjcmsid" value="demo"><input type="hidden" name="zc" value=""></form>
             """
         case "main_index_loadkb.jsp": text = "<li id='li_showWeek'>第 2 周 / 20 周</li>"

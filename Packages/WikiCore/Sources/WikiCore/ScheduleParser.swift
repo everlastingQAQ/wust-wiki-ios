@@ -22,8 +22,7 @@ public enum ScheduleParser {
 
     /// The timetable only offers weeks 1–25. Never hide an out-of-window row as an empty result.
     public static func teachingWeeks(_ raw: String) -> [Int]? {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("第") { text.removeFirst() }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/第(?=\s*[0-9])/, with: "")
         guard let weeks = parseWeeks(text), !weeks.isEmpty,
               weeks.allSatisfy(LocalCourse.teachingWeeks.contains) else { return nil }
         return weeks
@@ -39,11 +38,26 @@ public enum ScheduleParser {
         return [Array(start..<(start + length))]
     }
 
+    /// Drop spaces around punctuation and units. A space between two digits is a missing
+    /// separator, never part of one number, so it stays and keeps the text unreadable.
+    public static func compact(_ raw: String) -> String {
+        var result = ""
+        var gap = false
+        for character in raw {
+            if character.isWhitespace { gap = true; continue }
+            if gap, result.last?.isNumber == true, character.isNumber { result.append(" ") }
+            gap = false
+            result.append(character)
+        }
+        return result
+    }
+
     private static func normalize(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "，", with: ",")
+        compact(raw).replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "、", with: ",")
             .replacingOccurrences(of: "—", with: "-")
             .replacingOccurrences(of: "–", with: "-")
+            .replacingOccurrences(of: "至", with: "-")
     }
 
     private static func parseRanges(_ raw: String, limit: Int) -> [[Int]]? {

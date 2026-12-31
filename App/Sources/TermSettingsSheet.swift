@@ -41,7 +41,7 @@ struct TermSettingsSheet: View {
             Form {
                 Section {
                     Picker("当前学期", selection: $term) {
-                        ForEach(store.termIDs, id: \.self) { id in Text(termTitle(id)).tag(id) }
+                        ForEach(Set(store.termIDs + [term]).sorted(), id: \.self) { id in Text(termTitle(id)).tag(id) }
                     }
                     .accessibilityIdentifier("term.picker")
                     .onChange(of: term) { _, id in
@@ -66,6 +66,9 @@ struct TermSettingsSheet: View {
                             .foregroundStyle(Palette.ink2)
                     } else if let date = store.school.terms.first(where: { $0.id == term })?.week1Monday {
                         Text("教务同步的第 1 周周一为 \(date)").font(.subheadline)
+                        if store.school.calendarOutdated {
+                            Notice("最近一次同步未能更新校历，仍使用之前确认的日期。", font: .footnote)
+                        }
                     } else if let baseline = store.terms?.terms.first(where: { $0.id == term }),
                               baseline.confirmed, let date = baseline.week1Monday {
                         Text("校历第 1 周周一为 \(date)").font(.subheadline)

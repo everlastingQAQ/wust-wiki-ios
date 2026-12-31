@@ -9,7 +9,8 @@ public struct ScheduledLesson: Identifiable, Equatable, Sendable {
         case untimed
     }
 
-    public var id: UUID { course.id }
+    /// A local and a school row may share a UUID.
+    public var id: String { course.rowID }
     public let course: LocalCourse
     public let clockRange: String?
     public let status: Status

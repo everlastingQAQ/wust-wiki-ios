@@ -25,9 +25,10 @@ struct ScheduleView: View {
     private var currentWeek: Int? { store.teachingWeek.number }
     /// `nil` shows all courses, while the current week is unconfirmed or after 全部课程 in the menu.
     private var week: Int? { showsAll ? nil : previewWeek ?? currentWeek }
-    private var blocked: Bool { store.local.problems[.courses] != nil || store.local.problems[.terms] != nil }
+    /// Local files that cannot be read cannot be changed either. School rows stay in view.
+    private var readOnly: Bool { store.scheduleStatus.localUnreadable }
     private var showsGrid: Bool {
-        week != nil && mode == .grid && !typeSize.isAccessibilitySize && !store.courses.isEmpty && !blocked
+        week != nil && mode == .grid && !typeSize.isAccessibilitySize && !store.courses.isEmpty
     }
 
     private func monday(of week: Int) -> Date? {
@@ -39,7 +40,7 @@ struct ScheduleView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if strip, !blocked {
+            if strip, !store.courses.isEmpty || !readOnly {
                 WeekStrip(courses: store.courses, week: week, currentWeek: currentWeek) { show($0) }
                     .padding(.top, 8)
                     .padding(.bottom, 4)
@@ -60,7 +61,8 @@ struct ScheduleView: View {
         .scheduleSheets($route, store: store, campus: campus)
         .onChange(of: store.termId) { reset() }
         .onChange(of: store.teachingWeek) { old, _ in
-            if old.number == nil || previewWeek == old.number { reset() }
+            // 全部课程 was chosen, so a newly known week does not take it away.
+            if old.number == nil || previewWeek == old.number { previewWeek = nil }
         }
     }
 
@@ -95,7 +97,7 @@ struct ScheduleView: View {
                     .contentShape(Rectangle().inset(by: -6))
             }
             .buttonStyle(.plain)
-            .disabled(blocked)
+            .disabled(readOnly)
             .accessibilityHint("切换学期或设置第 1 周")
             .accessibilityIdentifier("schedule.term")
             if typeSize.isAccessibilitySize, week != nil {
@@ -115,7 +117,7 @@ struct ScheduleView: View {
         HStack(spacing: 8) {
             weekButton
             Spacer(minLength: 0)
-            if let back, let currentWeek, week != currentWeek, !blocked {
+            if let back, let currentWeek, week != currentWeek {
                 Button { show(currentWeek) } label: {
                     Text(back)
                         .font(.subheadline.weight(.semibold))
@@ -155,7 +157,7 @@ struct ScheduleView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(blocked)
+        .disabled(readOnly && store.courses.isEmpty)
         .accessibilityLabel(Text(week.map { "第 \($0) 周" } ?? "全部课程"))
         .accessibilityValue(Text(strip ? "已展开" : "已收起"))
         .accessibilityHint("选择教学周")
@@ -167,7 +169,7 @@ struct ScheduleView: View {
     private var buttons: some View {
         HStack(spacing: 0) {
             Button { route = .create } label: { symbol("plus", "新建课程") }
-                .disabled(blocked)
+                .disabled(readOnly)
                 .accessibilityLabel("新建课程")
                 .accessibilityIdentifier("schedule.add")
             Button { syncSchedule(store, campus: campus, route: $route) } label: {
@@ -207,7 +209,7 @@ struct ScheduleView: View {
                 .pickerStyle(.inline)
                 .accessibilityIdentifier("schedule.mode")
             }
-            if currentWeek == nil, previewWeek != nil, !showsAll {
+            if week != nil {
                 Button { showsAll = true } label: { Label("显示全部课程", systemImage: "list.bullet.rectangle") }
             }
             Picker("作息", selection: $campus) {
@@ -216,11 +218,11 @@ struct ScheduleView: View {
             .pickerStyle(.inline)
             Section {
                 Button { route = .terms } label: { Label("学期与第 1 周", systemImage: "calendar.badge.clock") }
-                    .disabled(blocked)
+                    .disabled(readOnly)
                 Button { route = .importSchedule } label: { Label("导入课表", systemImage: "square.and.arrow.down") }
-                    .disabled(blocked)
+                    .disabled(readOnly)
                 Button { route = .exportSchedule } label: { Label("导出课表", systemImage: "square.and.arrow.up") }
-                    .disabled(blocked || store.manualCourses.isEmpty)
+                    .disabled(readOnly || store.manualCourses.isEmpty)
             }
         } label: {
             symbol("ellipsis", "课表操作")
@@ -233,19 +235,20 @@ struct ScheduleView: View {
 
     @ViewBuilder private func content(in space: CGSize) -> some View {
         let courses = store.courses
+        let status = store.scheduleStatus
         VStack(alignment: .leading, spacing: 0) {
-            if blocked {
-                Notice("本机课表暂时无法读取。请在“个人”中查看数据状态。").cardRow().card(Palette.inset).padding(.top, 14)
+            notices(status)
+            if let absence = status.absence {
+                EmptySchedule(store: store, campus: campus, status: status, absence: absence, route: $route)
+                    .padding(.top, 14)
+                SchoolNotes(notes: status.notes).padding(.top, 28)
             } else {
-                notices
-                if courses.isEmpty {
-                    EmptySchedule(store: store, campus: campus, route: $route).padding(.top, 14)
-                } else if showsGrid {
+                if showsGrid {
                     grid(in: space, courses: courses)
                 } else {
                     list(courses)
                 }
-                if !courses.isEmpty { more(courses) }
+                more(courses, status: status)
             }
         }
         .padding(.horizontal, margin)
@@ -253,11 +256,12 @@ struct ScheduleView: View {
     }
 
     /// Above the timetable, so that nobody misses them. A week without notices keeps the whole page.
-    @ViewBuilder private var notices: some View {
-        if let message = store.school.failureMessage, store.school.state != .signedOut, !store.school.busy {
-            Notice(message).cardRow().card(Palette.inset).padding(.top, 14)
+    @ViewBuilder private func notices(_ status: ScheduleStatus) -> some View {
+        if status.localUnreadable, status.absence != .unreadable {
+            Notice("本机课表暂时无法读取。请在“个人”中查看数据状态。").cardRow().card(Palette.inset).padding(.top, 14)
         }
-        if currentWeek == nil {
+        SchoolScheduleNotices(store: store, campus: campus)
+        if currentWeek == nil, !status.localUnreadable {
             TermNotice(week: store.teachingWeek) { route = .terms }.padding(.top, 14)
         }
     }
@@ -265,7 +269,8 @@ struct ScheduleView: View {
     private func list(_ courses: [LocalCourse]) -> some View {
         let times = store.times(campus)
         let days = ScheduleDay.week(week, monday: week.flatMap(monday(of:)), courses: courses, times: times)
-        return DayListView(days: days, week: week, courses: courses, times: times, today: today(in: week), route: $route)
+        return DayListView(days: days, week: week, courses: courses, times: times, today: today(in: week),
+                           examples: store.labelledExamples(courses), route: $route)
     }
 
     private func today(in week: Int?) -> Int? {
@@ -284,7 +289,7 @@ struct ScheduleView: View {
         if let week {
             WeekPager(week: week, select: show) { number in
                 WeekGridView(days: ScheduleDay.week(number, monday: monday(of: number), courses: courses, times: times),
-                             times: times, metrics: metrics, today: today(in: number), open: open, add: add)
+                             times: times, metrics: metrics, today: today(in: number), open: { open($0, in: number) }, add: add)
                     .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .padding(.horizontal, margin)
             }
@@ -299,20 +304,59 @@ struct ScheduleView: View {
     }
 
     /// Below the timetable or the list: courses without a place, then what the grey and folded blocks mean.
-    private func more(_ courses: [LocalCourse]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            PendingCourses(courses: courses.filter(\.needsConfirmation), route: $route)
-            if showsGrid { legend(courses) }
-            if store.hasExamples { ExampleScheduleNotice(store: store) }
+    private func more(_ courses: [LocalCourse], status: ScheduleStatus) -> some View {
+        let examples = courses.filter(store.isExample).count
+        return VStack(alignment: .leading, spacing: 14) {
+            PendingCourses(courses: status.pending, route: $route)
+            SchoolNotes(notes: status.notes)
+            if showsGrid { legend(courses) } else { otherWeeks(courses) }
+            if let term = status.savedTerm { savedTerm(term) }
+            if examples > 0 {
+                ExampleScheduleNotice(store: store, text: examples == courses.count ? "以上为虚构的示例课程"
+                                                                                    : "以上含 \(examples) 门虚构的示例课程")
+            }
         }
         .padding(.top, showsGrid ? 0 : 28)
     }
 
-    private func open(_ slot: ScheduleSlot) {
-        route = slot.courses.count == 1 ? .detail(slot.courses[0]) : .slot(slot)
+    /// A list of one week leaves out the courses of other weeks. Say how many, and lead to them.
+    @ViewBuilder private func otherWeeks(_ courses: [LocalCourse]) -> some View {
+        if let week {
+            let hidden = courses.filter { !$0.needsConfirmation && $0.parsedWeeks?.contains(week) == false }.count
+            if hidden > 0 {
+                link("查看其他周的 \(hidden) 门课程", id: "schedule.otherWeeks") { showsAll = true }
+            }
+        }
+    }
+
+    /// Local rows of this semester hide the school's timetable of another one.
+    private func savedTerm(_ term: String) -> some View {
+        link("显示已同步的 \(termTitle(term))课表", id: "schedule.savedTerm") {
+            Task { await store.showSavedSchoolTerm() }
+        }
+        .disabled(store.school.busy)
+    }
+
+    private func link(_ title: String, id: String, action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.tint)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: Metrics.target, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Metrics.inset)
+        .accessibilityIdentifier(id)
+    }
+
+    private func open(_ slot: ScheduleSlot, in week: Int) {
+        route = slot.courses.count == 1 ? .detail(slot.courses[0], week: week) : .slot(slot, week: week)
     }
 
     private func add(_ day: Int, _ start: Int) {
+        guard !readOnly else { return }
         pickedPlace += 1
         route = .createAt(day: day, start: start)
     }
@@ -380,13 +424,21 @@ struct DayListView: View {
     let courses: [LocalCourse]
     let times: [[String]]
     let today: Int?
+    /// Row IDs of fictional courses among real ones.
+    let examples: Set<String>
     @Binding var route: ScheduleRoute?
 
     private func rows(_ day: ScheduleDay) -> [LessonLine] {
-        guard week == nil else { return day.lessons.map { LessonLine($0) } }
-        return courses.filter { $0.day == day.id && !$0.needsConfirmation }
-            .sorted { $0.startSection < $1.startSection }
-            .map { LessonLine(course: $0, clock: TodayAgendaEngine.clockRange(for: $0, campusTimes: times)) }
+        let lines = week != nil ? day.lessons.map { LessonLine($0) }
+            : courses.filter { $0.day == day.id && !$0.needsConfirmation }
+                .sorted { $0.startSection < $1.startSection }
+                .map { LessonLine(course: $0, clock: TodayAgendaEngine.clockRange(for: $0, campusTimes: times)) }
+        guard !examples.isEmpty else { return lines }
+        return lines.map { line in
+            var line = line
+            line.isExample = examples.contains(line.id)
+            return line
+        }
     }
 
     private func title(_ day: ScheduleDay, empty: Bool) -> String {
@@ -402,7 +454,7 @@ struct DayListView: View {
                     .accessibilityIdentifier("schedule.day.\(day.id)")
                 if !rows.isEmpty {
                     CardRows(rows) { line in
-                        Button { route = .detail(line.course) } label: {
+                        Button { route = .detail(line.course, week: week) } label: {
                             LessonRow(line: line, details: line.details).cardRow(minHeight: 60, vertical: 9)
                         }
                         .buttonStyle(RowButtonStyle())

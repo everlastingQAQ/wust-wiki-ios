@@ -13,7 +13,7 @@ struct GradeEditorSheet: View {
     @State private var action = LocalAction()
 
     private struct Draft {
-        var term, code, name, credit, point, score, note: String
+        var term, code, name, credit, point, score, note, replaced: String
         var kind: GradeAttemptType
         var normalizedCredit: String { credit.replacingOccurrences(of: ",", with: ".") }
         var normalizedPoint: String { point.replacingOccurrences(of: ",", with: ".") }
@@ -26,6 +26,7 @@ struct GradeEditorSheet: View {
             point = entry?.point ?? ""
             score = entry?.scoreText ?? ""
             note = entry?.note ?? ""
+            replaced = entry?.replacementTerm ?? ""
             kind = entry?.attemptType ?? .regular
         }
     }
@@ -49,6 +50,14 @@ struct GradeEditorSheet: View {
                         TextField("2026-2027-1", text: $draft.term)
                             .multilineTextAlignment(.trailing)
                             .accessibilityIdentifier("grade.term")
+                    }
+                    // Decides which attempt is the latest, so an imported value stays visible and editable.
+                    if entry?.replacementTerm?.isEmpty == false {
+                        LabeledContent("补重学期") {
+                            TextField("可选", text: $draft.replaced)
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("grade.replacementTerm")
+                        }
                     }
                 } footer: {
                     Text("请按 2026-2027-1 的格式填写学期。重修、补考请与原课程使用相同代码。")
@@ -124,11 +133,13 @@ struct GradeEditorSheet: View {
     }
 
     private func save() {
+        let replaced = draft.replaced.trimmingCharacters(in: .whitespacesAndNewlines)
         let grade = LocalGradeEntry(id: entry?.id ?? UUID(), term: draft.term.trimmingCharacters(in: .whitespacesAndNewlines),
                                     code: draft.code.trimmingCharacters(in: .whitespacesAndNewlines),
                                     name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
                                     credit: draft.normalizedCredit, point: draft.normalizedPoint,
-                                    attemptType: draft.kind, scoreText: draft.score, note: draft.note)
+                                    attemptType: draft.kind, scoreText: draft.score, note: draft.note,
+                                    replacementTerm: replaced.isEmpty ? nil : replaced)
         action.perform {
             try await store.saveGrade(grade)
             dismiss()

@@ -121,7 +121,7 @@ struct ProfileView: View {
             ForEach(LocalPersistence.File.allCases) { file in
                 if let problem = store.local.problems[file] { status(of: file, problem) }
             }
-            Button("重试读取") { action.perform { await store.loadLocalData() } }
+            Button("重试读取") { action.perform { await store.retryStorage() } }
                 .buttonStyle(CapsuleButtonStyle())
         }
         .padding(Metrics.inset)
@@ -161,11 +161,12 @@ private struct PrivacyView: View {
         List {
             Section("课表与成绩") {
                 Text("手动课表和绩点无需登录。教务同步由本机直连学校，应用不保存密码。同步成绩只留在内存。")
+                Text("本机只保存一个学期的教务课表，替换前会先询问。会话过期后仍可查看，重新登录或退出时删除。")
                 Text("导出只包含手动和导入的课程，分享前请核对教师、地点和备注。")
             }
             Section("手册与服务") {
                 Text("手册与搜索在本机运行，培养方案按需下载。食堂仅匿名读取，不跟踪用户。")
-                Text("诊断仅保留在内存中，不含课表和成绩，由你主动复制或分享。")
+                Text("诊断仅保留在内存中，只记录步骤和原因代码，不含课表、成绩、学期和网页内容，由你主动复制或分享。")
             }
         }
         .wikiListCanvas()

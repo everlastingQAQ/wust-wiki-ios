@@ -45,15 +45,39 @@ public struct SchoolSyncedTerm: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
+/// How the portal identified the active semester.
+public enum SchoolTermSelection: String, Sendable { case confirmed, suggested, none }
+
 public struct SchoolSyncedTimetable: Codable, Sendable, Equatable {
     public let termId: String
     public let courses: [LocalCourse]
+    /// The portal's own 备注, for arrangements without a weekday or section.
+    public let notes: [String]
     public var unconfirmed: [LocalCourse] { courses.filter(\.needsConfirmation) }
+    public var isPendingOnly: Bool { !courses.isEmpty && courses.allSatisfy(\.needsConfirmation) }
 
-    public init(termId: String, courses: [LocalCourse]) {
+    public init(termId: String, courses: [LocalCourse], notes: [String] = []) {
         self.termId = termId
         self.courses = courses
+        self.notes = notes
     }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(termId: fields.decode(String.self, forKey: .termId),
+                      courses: fields.decode([LocalCourse].self, forKey: .courses),
+                      notes: fields.decodeIfPresent([String].self, forKey: .notes) ?? [])
+    }
+}
+
+/// Everything one refresh learned. Nothing here is current until the caller commits it.
+public struct SchoolScheduleSync: Sendable, Equatable {
+    public let terms: [SchoolSyncedTerm]
+    public let selection: SchoolTermSelection
+    /// Missing when the portal does not offer the requested semester, or names none itself.
+    public let timetable: SchoolSyncedTimetable?
+    /// The date label is optional. Without one, earlier confirmed dates still apply.
+    public let calendarConfirmed: Bool
 }
 
 /// Deliberately memory-only. No session or grade cache is part of a manual schedule export.

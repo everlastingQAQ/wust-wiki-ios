@@ -5,7 +5,7 @@ import WikiCore
 /// Where today's lessons lie between two whole hours. Times are minutes after midnight.
 struct DayTimeline: Equatable {
     struct Span: Equatable, Identifiable {
-        let id: UUID
+        let id: String
         let token: String
         let start, end: Int
     }
@@ -58,9 +58,14 @@ struct DayDigest {
     /// Lessons that start together count once.
     var periods: Int { Set(lessons.map(\.course.startSection)).count }
     var folds: Bool { periods > 2 }
-    /// A clash keeps both lessons.
+    /// A clash keeps every lesson that shares time with the focus, whichever section it starts at.
     var compact: [ScheduledLesson] {
-        folds ? lessons.filter { $0.course.startSection == focus?.course.startSection } : lessons
+        guard folds, let focus else { return lessons }
+        return lessons.filter { lesson in
+            lesson.id == focus.id
+                || lesson.course.startSection <= focus.course.endSection && focus.course.startSection <= lesson.course.endSection
+                    && (lesson.status != .finished || focus.status == .finished)
+        }
     }
 
     func note(_ lesson: ScheduledLesson) -> LessonNote? {
@@ -94,26 +99,51 @@ struct DayCard: View {
         let digest = DayDigest(agenda.lessons)
         let timeline = DayTimeline(agenda.lessons)
         let minute = DayTimeline.minutes(now)
+        let status = store.scheduleStatus
+        let pending = agenda.unconfirmedCourses.filter { $0.day == agenda.weekday }
         return VStack(spacing: 0) {
             hero(agenda.teachingWeek, spans: timeline?.spans ?? [], minute: minute)
-            if store.local.problems[.courses] != nil || store.local.problems[.terms] != nil {
+            if status.localUnreadable, status.absence != .unreadable {
                 Notice("本机课表暂时无法读取。请在“个人”中查看数据状态。").cardRow(minHeight: 66)
-            } else if digest.lessons.isEmpty {
-                DayMessage(store: store, campus: campus, agenda: agenda, sheet: $sheet)
+            }
+            notice
+            if digest.lessons.isEmpty {
+                DayMessage(store: store, campus: campus, agenda: agenda, status: status, sheet: $sheet)
             } else {
                 VStack(spacing: 0) {
                     if let timeline {
                         DayStrip(timeline: timeline, minute: minute).padding(.bottom, 12)
                     }
-                    rows(digest)
+                    rows(digest, week: agenda.teachingWeek.number)
                 }
                 .padding(.top, 18)
                 .padding(.horizontal, Metrics.inset)
                 .padding(.bottom, 16)
+                if !pending.isEmpty {
+                    PendingToday(courses: pending, sheet: $sheet).overlay(alignment: .top) { RowDivider() }
+                }
                 if digest.folds { fold(digest.periods) }
             }
         }
         .card()
+    }
+
+    /// A sync that needs a decision or did not work, in one row that leads to 课表.
+    @ViewBuilder private var notice: some View {
+        let text = store.school.proposal != nil ? "教务课表有变化，等待你确认" : store.scheduleNotice
+        if let text, !store.school.busy {
+            Button(action: openSchedule) {
+                HStack(spacing: Metrics.badgeGap) {
+                    Notice(text).frame(maxWidth: .infinity, alignment: .leading)
+                    RowArrow()
+                }
+                .cardRow()
+                .overlay(alignment: .bottom) { RowDivider() }
+            }
+            .buttonStyle(RowButtonStyle())
+            .accessibilityHint("打开完整课表")
+            .accessibilityIdentifier("today.notice")
+        }
     }
 
     private func hero(_ week: TeachingWeek, spans: [DayTimeline.Span], minute: Int) -> some View {
@@ -150,11 +180,12 @@ struct DayCard: View {
     }
 
     /// Rows repeat every 60 points. The space between two rows belongs to both, so every tap lands.
-    private func rows(_ digest: DayDigest) -> some View {
-        VStack(spacing: 0) {
+    private func rows(_ digest: DayDigest, week: Int?) -> some View {
+        let examples = store.labelledExamples(digest.lessons.map(\.course))
+        return VStack(spacing: 0) {
             ForEach(expanded ? digest.lessons : digest.compact) { lesson in
-                Button { sheet = .detail(lesson.course) } label: {
-                    LessonRow(line: LessonLine(lesson), note: digest.note(lesson))
+                Button { sheet = .detail(lesson.course, week: week) } label: {
+                    LessonRow(line: line(lesson, examples: examples), note: digest.note(lesson))
                         .padding(.vertical, 9)
                         .contentShape(Rectangle())
                 }
@@ -166,6 +197,12 @@ struct DayCard: View {
             }
         }
         .padding(.vertical, -9)
+    }
+
+    private func line(_ lesson: ScheduledLesson, examples: Set<String>) -> LessonLine {
+        var line = LessonLine(lesson)
+        line.isExample = examples.contains(line.id)
+        return line
     }
 
     private func fold(_ periods: Int) -> some View {
@@ -187,45 +224,65 @@ private struct DayMessage: View {
     let store: AppStore
     let campus: Campus
     let agenda: TodayAgenda
+    let status: ScheduleStatus
     @Binding var sheet: ScheduleRoute?
 
-    private var pending: [LocalCourse] { agenda.unconfirmedCourses.filter { $0.day == agenda.weekday } }
+    /// Today's, or all of them while the semester has nothing else.
+    private var pending: [LocalCourse] {
+        status.pending.count == store.courses.count ? status.pending
+            : agenda.unconfirmedCourses.filter { $0.day == agenda.weekday }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                if store.courses.isEmpty, store.school.timetable == nil {
-                    text("课表尚未同步", "登录教务系统即可同步，也可以在课表中手动添加。", ink: Palette.warn)
-                        .accessibilityElement(children: .combine)
+                if let absence = status.absence {
+                    absent(absence)
                 } else if agenda.teachingWeek.number == nil {
                     unconfirmedWeek
+                    if !pending.isEmpty { PendingToday(courses: pending, sheet: $sheet) }
                 } else if !pending.isEmpty {
-                    unconfirmedCourses
+                    PendingToday(courses: pending, sheet: $sheet)
                 } else {
-                    text("今日无课", "完整课表可查看其他日期。", ink: Palette.ink).accessibilityElement(children: .combine)
+                    DayText("今日无课", "完整课表可查看其他日期。", ink: Palette.ink).accessibilityElement(children: .combine)
                 }
             }
             sync
         }
     }
 
+    @ViewBuilder private func absent(_ absence: ScheduleStatus.Absence) -> some View {
+        let ink = absence.needsAttention ? Palette.warn : Palette.ink
+        switch absence {
+        case .otherTerm(let term):
+            Button { Task { await store.showSavedSchoolTerm() } } label: {
+                DayText(absence.title, "点此显示已同步的 \(termTitle(term))课表", ink: ink, opens: true)
+            }
+            .buttonStyle(RowButtonStyle())
+            .disabled(store.school.busy)
+            .accessibilityIdentifier("today.savedTerm")
+        case .neverSynced:
+            DayText(absence.title, "登录教务系统即可同步，也可以在课表中手动添加。", ink: ink)
+                .accessibilityElement(children: .combine)
+        case .confirmedEmpty:
+            DayText(absence.title, "教务系统在 \(termTitle(status.termId))没有课程。", ink: ink)
+                .accessibilityElement(children: .combine)
+        case .unreadable:
+            DayText(absence.title, "请解锁设备后重试，或在“个人”中查看数据状态。", ink: ink)
+                .accessibilityElement(children: .combine)
+        }
+    }
+
     private var unconfirmedWeek: some View {
         let before = agenda.teachingWeek == .beforeTerm
         return Button { sheet = .terms } label: {
-            text(before ? "学期尚未开始" : "当前教学周待确认",
-                 agenda.teachingWeek == .outOfRange ? "日期超出学期范围，点此设置本周" : "点此设置本周",
-                 ink: Palette.warn, opens: true)
+            DayText(before ? "学期尚未开始" : "当前教学周待确认",
+                    agenda.teachingWeek == .outOfRange ? "日期超出学期范围，点此设置本周" : "点此设置本周",
+                    ink: Palette.warn, opens: true)
         }
         .buttonStyle(RowButtonStyle())
+        .disabled(status.localUnreadable)
         .accessibilityIdentifier("schedule.confirmWeek")
-    }
-
-    private var unconfirmedCourses: some View {
-        Button { sheet = pending.count == 1 ? .detail(pending[0]) : .pending(pending) } label: {
-            text("部分排课时间待确认", pending.map(\.name).joined(separator: "、"), ink: Palette.warn, opens: true)
-        }
-        .buttonStyle(RowButtonStyle())
-        .accessibilityIdentifier("today.pending")
     }
 
     private var sync: some View {
@@ -237,8 +294,35 @@ private struct DayMessage: View {
         .disabled(store.school.busy)
         .accessibilityIdentifier("today.sync")
     }
+}
 
-    private func text(_ title: String, _ detail: String, ink: Color, opens: Bool = false) -> some View {
+/// Courses of today without a confirmed time. They stand beside the lessons that have one.
+private struct PendingToday: View {
+    let courses: [LocalCourse]
+    @Binding var sheet: ScheduleRoute?
+
+    var body: some View {
+        Button { sheet = courses.count == 1 ? .detail(courses[0], week: nil) : .pending(courses) } label: {
+            DayText("部分排课时间待确认", courses.map(\.name).joined(separator: "、"), ink: Palette.warn, opens: true)
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityIdentifier("today.pending")
+    }
+}
+
+private struct DayText: View {
+    let title, detail: String
+    let ink: Color
+    let opens: Bool
+
+    init(_ title: String, _ detail: String, ink: Color, opens: Bool = false) {
+        self.title = title
+        self.detail = detail
+        self.ink = ink
+        self.opens = opens
+    }
+
+    var body: some View {
         HStack(spacing: Metrics.badgeGap) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.headline).foregroundStyle(ink)

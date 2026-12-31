@@ -24,33 +24,40 @@ extension GPACalculator.SkipReason {
     }
 }
 
-/// Which grades count. One attempt per course is chosen at first, and every tap overrides that choice.
+/// Which grades count. The calculator chooses the latest attempt of each course, and every tap overrides
+/// that choice. Where it cannot decide between two attempts, neither counts until the person picks one.
 struct GradeSelection: Equatable {
     private var choices: [UUID: Bool] = [:]
 
+    /// `latest` comes from one summary of the same entries, so nothing is grouped again for each row.
+    func ids(in entries: [LocalGradeEntry], latest: Set<UUID>) -> Set<UUID> {
+        Set(entries.filter { Self.isValid($0) && (choices[$0.id] ?? latest.contains($0.id)) }.map(\.id))
+    }
+
     func contains(_ entry: LocalGradeEntry, in entries: [LocalGradeEntry]) -> Bool {
-        guard Self.isValid(entry) else { return false }
-        return choices[entry.id] ?? Self.defaults(entries).contains(entry.id)
+        ids(in: entries, latest: GPACalculator.summarize(entries).latestIDs).contains(entry.id)
     }
 
     func selected(in entries: [LocalGradeEntry]) -> [LocalGradeEntry] {
-        let defaults = Self.defaults(entries)
-        return entries.filter { Self.isValid($0) && (choices[$0.id] ?? defaults.contains($0.id)) }
+        let ids = ids(in: entries, latest: GPACalculator.summarize(entries).latestIDs)
+        return entries.filter { ids.contains($0.id) }
     }
 
     mutating func toggle(_ entry: LocalGradeEntry, in entries: [LocalGradeEntry]) {
+        let summary = GPACalculator.summarize(entries)
+        toggle(entry, selected: ids(in: entries, latest: summary.latestIDs).contains(entry.id), summary: summary)
+    }
+
+    mutating func toggle(_ entry: LocalGradeEntry, selected: Bool, summary: GPACalculator.Summary) {
         guard Self.isValid(entry) else { return }
-        choices[entry.id] = !contains(entry, in: entries)
+        choices[entry.id] = !selected
+        // Tied attempts exclude each other, because only one of them can be the result of the course.
+        guard !selected, let ties = summary.unresolved.first(where: { $0.contains(entry.id) }) else { return }
+        for other in ties where other != entry.id { choices[other] = false }
     }
 
     static func isValid(_ entry: LocalGradeEntry) -> Bool {
         GPACalculator.skipReason(credit: entry.credit, point: entry.point) == nil
-    }
-
-    /// The latest valid attempt of each course. A retake or makeup wins within one term. Courses without
-    /// a code cannot be compared, so each of them counts.
-    static func defaults(_ entries: [LocalGradeEntry]) -> Set<UUID> {
-        Set(groups(entries.filter(isValid)).compactMap { $0.first?.id })
     }
 
     /// Attempts of one course stand together, the latest first. Courses keep the order they were added in.
@@ -82,6 +89,31 @@ struct GradeSelection: Equatable {
     }
 }
 
+/// Everything the page needs from one set of grades and choices, worked out once.
+struct GradeBook {
+    let ordered: [LocalGradeEntry]
+    let all: GPACalculator.Summary
+    let selectedIDs: Set<UUID>
+    let selected: GPACalculator.Result?
+    /// Rows of courses that still wait for a choice.
+    let undecided: Set<UUID>
+    let undecidedCourses: Int
+    /// The person changed what counts, so the average is their own trial.
+    let isCustom: Bool
+
+    init(_ entries: [LocalGradeEntry], selection: GradeSelection) {
+        ordered = GradeSelection.ordered(entries)
+        all = GPACalculator.summarize(entries)
+        let ids = selection.ids(in: entries, latest: all.latestIDs)
+        selectedIDs = ids
+        selected = GPACalculator.summarize(entries.filter { ids.contains($0.id) }).allAttempts
+        let open = all.unresolved.filter { ids.isDisjoint(with: $0) }
+        undecided = Set(open.flatMap { $0 })
+        undecidedCourses = open.count
+        isCustom = ids != all.latestIDs
+    }
+}
+
 struct GPACalculatorView: View {
     enum Source: Hashable { case manual, school }
 
@@ -89,7 +121,9 @@ struct GPACalculatorView: View {
     /// 成绩查询 asks for the school's grades. 绩点计算 starts with the grades typed in by hand.
     private let requested: Source
     @State private var source: Source
-    @State private var selection = GradeSelection()
+    // Choices never move between sources, accounts or snapshots of the school's grades.
+    @State private var manualSelection = GradeSelection()
+    @State private var schoolSelection = GradeSelection()
     @State private var editor: Editor?
     @State private var action = LocalAction()
     @Environment(\.pageMargin) private var margin
@@ -140,6 +174,7 @@ struct GPACalculatorView: View {
         }
         .localAction(action)
         .onChange(of: store.school.scope) { source = .manual }
+        .onChange(of: store.school.gradeRevision) { schoolSelection = GradeSelection() }
         .onChange(of: store.school.busy, initial: true) { loadRequestedGrades() }
         .schoolPrivacyShield()
     }
@@ -171,7 +206,7 @@ struct GPACalculatorView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("gpa.source")
-                if schoolMode, let message = store.school.failureMessage { Notice(message).cardRow().card() }
+                if schoolMode, let message = store.school.sessionMessage ?? store.school.gradeMessage { Notice(message).cardRow().card() }
             }
             .padding(.bottom, Metrics.cardSpacing)
         }
@@ -185,12 +220,15 @@ struct GPACalculatorView: View {
         } else if rows.isEmpty {
             if schoolMode { message("教务系统暂无成绩") } else { empty }
         } else {
-            GradeSummaryCard(selected: GPACalculator.summarize(selection.selected(in: rows)).allAttempts,
-                             all: GPACalculator.summarize(rows))
-            SectionTitle("课程")
-            CardRows(GradeSelection.ordered(rows), separator: GradeRow.separator) { row($0) }.card()
-            footnote
+            grades(GradeBook(rows, selection: schoolMode ? schoolSelection : manualSelection))
         }
+    }
+
+    @ViewBuilder private func grades(_ book: GradeBook) -> some View {
+        GradeSummaryCard(book: book)
+        SectionTitle("课程")
+        CardRows(book.ordered, separator: GradeRow.separator) { row($0, in: book) }.card()
+        footnote
     }
 
     private func message(_ text: String) -> some View {
@@ -223,9 +261,15 @@ struct GPACalculatorView: View {
         .padding(.top, 12)
     }
 
-    private func row(_ entry: LocalGradeEntry) -> some View {
-        GradeRow(entry: entry, selected: selection.contains(entry, in: rows), opens: !schoolMode) {
-            selection.toggle(entry, in: rows)
+    private func row(_ entry: LocalGradeEntry, in book: GradeBook) -> some View {
+        let selected = book.selectedIDs.contains(entry.id)
+        return GradeRow(entry: entry, selected: selected, undecided: book.undecided.contains(entry.id),
+                        opens: !schoolMode) {
+            if schoolMode {
+                schoolSelection.toggle(entry, selected: selected, summary: book.all)
+            } else {
+                manualSelection.toggle(entry, selected: selected, summary: book.all)
+            }
         } edit: {
             editor = .edit(entry)
         }
@@ -236,18 +280,27 @@ struct GPACalculatorView: View {
     }
 
     /// Opening 成绩查询 is the request to fetch grades. Right after login the timetable syncs first,
-    /// so this waits for it. A failure stays on screen until the user refreshes.
+    /// so this waits for it. A timetable that failed does not matter here. A failed grade request stays
+    /// on screen until the user refreshes, so this never repeats itself.
     private func loadRequestedGrades() {
         guard requested == .school, schoolMode, store.school.scope != nil, !store.school.busy,
-              store.school.grades == nil, store.school.failure == nil else { return }
+              store.school.grades == nil, store.school.gradeFailure == nil, store.school.sessionFailure == nil else { return }
         refresh()
     }
 }
 
 /// The average of the chosen grades, then that of every attempt.
 private struct GradeSummaryCard: View {
-    let selected: GPACalculator.Result?
-    let all: GPACalculator.Summary
+    let book: GradeBook
+
+    private var all: GPACalculator.Summary { book.all }
+    /// Without a decision for every course, there is no single average to show.
+    private var selected: GPACalculator.Result? { book.undecidedCourses == 0 ? book.selected : nil }
+
+    private var choice: String {
+        if book.undecidedCourses > 0 { return "\(book.undecidedCourses) 门课程待选择" }
+        return selected.map { (book.isCustom ? "自选 " : "选中 ") + amount($0) } ?? "未选中课程"
+    }
 
     private func average(_ result: GPACalculator.Result?) -> String {
         result?.gpa.formatted(.number.precision(.fractionLength(2))) ?? "—"
@@ -269,7 +322,7 @@ private struct GradeSummaryCard: View {
                         .contentTransition(.numericText())
                         .accessibilityLabel(Text("加权平均绩点，\(selected == nil ? "暂无结果" : average(selected))"))
                         .accessibilityIdentifier("gpa.latest")
-                    Text(selected.map { "选中 " + amount($0) } ?? "未选中课程")
+                    Text(choice)
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(Palette.ink2)
                 }
@@ -287,8 +340,11 @@ private struct GradeSummaryCard: View {
             .overlay(alignment: .top) { RowDivider() }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("gpa.all")
-            if all.allAttempts != nil, all.latestAttempt == nil {
-                Notice("无法确定最近一次成绩，请检查同一课程的学期格式或重复记录。", font: .footnote)
+            if !all.unresolved.isEmpty {
+                Notice(book.undecidedCourses > 0
+                        ? "无法确定这些课程的最近一次成绩，请在下方各选一条计入，或检查学期格式和重复记录。"
+                        : "部分课程无法确定最近一次成绩，当前平均绩点按你的选择试算。", font: .footnote)
+                    .accessibilityIdentifier("gpa.unresolved")
                     .cardRow(minHeight: 50)
                     .overlay(alignment: .top) { RowDivider() }
             }
@@ -304,6 +360,8 @@ private struct GradeRow: View {
 
     let entry: LocalGradeEntry
     let selected: Bool
+    /// Equal attempts of this course wait for a choice.
+    let undecided: Bool
     /// The text opens the form.
     let opens: Bool
     let toggle: @MainActor () -> Void
@@ -314,15 +372,19 @@ private struct GradeRow: View {
 
     private var facts: String {
         let kind = entry.attemptType == .regular ? "" : entry.attemptType.title
-        let credit = entry.credit.isEmpty ? "未填学分" : "\(entry.credit) 学分"
+        let credit = entry.credit.isEmpty ? (opens ? "未填学分" : "无学分") : "\(entry.credit) 学分"
         let score = entry.scoreText.isEmpty || Double(entry.scoreText) == nil ? entry.scoreText : "成绩 \(entry.scoreText)"
         let replaced = entry.replacementTerm ?? ""
-        return [kind, entry.term, credit, score, replaced.contains { $0.isNumber } ? "补重学期 \(replaced)" : ""]
+        // The school's own remark, such as 免修 or 缓考. It also explains a row that does not count.
+        let status = opens ? "" : entry.note.components(separatedBy: " · ").filter { $0 != kind && $0 != score }
+            .joined(separator: " · ")
+        return [kind, entry.term, credit, score, status, replaced.contains { $0.isNumber } ? "补重学期 \(replaced)" : "",
+                opens || reason == nil ? "" : "不计入", undecided ? "待选择" : ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var result: String {
-        if entry.point.isEmpty { return "未填绩点" }
+        if entry.point.isEmpty { return opens ? "未填绩点" : "无绩点" }
         if let reason { return reason.title(credit: entry.credit, point: entry.point) }
         let locale = Locale(identifier: "en_US_POSIX")
         return Decimal(string: entry.point, locale: locale)?

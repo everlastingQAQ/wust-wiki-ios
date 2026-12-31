@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WikiContract
 import WikiCore
 
@@ -90,8 +91,12 @@ private struct RootView: View {
         .environment(\.pageMargin, Metrics.margin(for: width))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .schoolPrivacyShield()
+        .onReceive(Self.unlocked) { _ in
+            Task { await store.retryLockedStorage() }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active, !store.isUITest else { return }
+            await store.retryLockedStorage()
             while !Task.isCancelled {
                 store.updateClock()
                 let seconds = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
@@ -99,6 +104,10 @@ private struct RootView: View {
             }
         }
     }
+
+    /// Files and the school session are locked with the device. Read them as soon as it opens.
+    private static let unlocked = NotificationCenter.default
+        .publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
 
     /// The Android app's order. Its 钱包 tab has no iOS module yet, so it is left out.
     @ViewBuilder private var tabs: some View {

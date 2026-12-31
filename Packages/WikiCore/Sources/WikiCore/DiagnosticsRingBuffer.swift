@@ -36,6 +36,15 @@ public actor DiagnosticsRingBuffer {
                 fields.append("hostCount=\(login.hostCount)")
                 fields.append("cookies=" + login.cookieNames.map(\.rawValue).joined(separator: ","))
             }
+            if let sync = entry.schoolSync {
+                fields.append("stage=" + sync.stage.rawValue)
+                if let reason = sync.reason { fields.append("reason=" + reason.rawValue) }
+                if let status = sync.httpStatus { fields.append("status=\(status)") }
+                fields += DiagnosticsEntry.SchoolSync.Flag.allCases.map { "\($0.rawValue)=\(sync.presence($0).rawValue)" }
+                if !sync.markers.isEmpty {
+                    fields.append("result=" + sync.markers.map(\.rawValue).joined(separator: "|"))
+                }
+            }
             return fields.joined(separator: " ")
         }.joined(separator: "\n")
     }

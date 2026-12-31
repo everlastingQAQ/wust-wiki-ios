@@ -1,3 +1,4 @@
+import SchoolSession
 import SwiftUI
 import WikiContract
 import WikiCore
@@ -11,6 +12,8 @@ struct HomeView: View {
     @State private var path: [HomeRoute] = []
     @State private var sheet: ScheduleRoute?
     @State private var loginForGrades = false
+    /// The account that login produced. Another one never opens this page.
+    @State private var gradeScope: SchoolAccountScope?
     @State private var editing = false
     @AppStorage("homeLayout") private var savedLayout = HomeLayout()
     /// UI tests always start from the default order.
@@ -27,8 +30,8 @@ struct HomeView: View {
                     ForEach(sections) { section in
                         content(section, first: section == sections.first)
                     }
-                    if store.hasExamples {
-                        ExampleScheduleNotice(store: store, text: "今日课表为虚构的示例课程").padding(.top, 14)
+                    if sections.contains(.timetable), let text = exampleText {
+                        ExampleScheduleNotice(store: store, text: text).padding(.top, 14)
                     }
                 }
                 .padding(.horizontal, margin)
@@ -48,12 +51,22 @@ struct HomeView: View {
             .scheduleSheets($sheet, store: store, campus: campus)
             .sheet(isPresented: $loginForGrades) {
                 // Login is a detour. A successful one continues to the page that asked for it.
-                if store.school.scope != nil { path.append(.grades) }
+                let scope = gradeScope
+                gradeScope = nil
+                if let scope, store.school.scope == scope { path.append(.grades) }
             } content: {
-                SchoolLoginSheet(store: store, campus: campus)
+                SchoolLoginSheet(store: store, campus: campus) { gradeScope = $0 }
             }
             .sheet(isPresented: $editing) { HomeEditorSheet(layout: layout) }
         }
+    }
+
+    /// Only about the lessons on this page, and only as many as are fictional.
+    private var exampleText: String? {
+        let today = store.agenda(campus: campus).lessons.map(\.course)
+        let count = today.filter(store.isExample).count
+        guard count > 0 else { return nil }
+        return count == today.count ? "今日课表为虚构的示例课程" : "今日课表含 \(count) 门虚构的示例课程"
     }
 
     @ViewBuilder private func content(_ section: HomeSection, first: Bool) -> some View {
@@ -75,6 +88,7 @@ struct HomeView: View {
 
     private func open(_ route: HomeRoute) {
         if route == .grades, store.school.scope == nil {
+            gradeScope = nil
             loginForGrades = true
         } else {
             path.append(route)

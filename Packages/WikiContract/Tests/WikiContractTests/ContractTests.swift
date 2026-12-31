@@ -31,6 +31,67 @@ final class ContractTests: XCTestCase {
         XCTAssertNil(try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object)).schoolLogin)
     }
 
+    func testSchoolSyncDetailsAcceptOnlyListedCodes() throws {
+        typealias Sync = DiagnosticsEntry.SchoolSync
+        let details = Sync(stage: .scheduleTemplate, reason: .repeatedHidden, httpStatus: 200,
+                           flags: [.form: true, .template: false], markers: [.previousRetained, .displayTermDiffers])
+        XCTAssertEqual(details.presence(.form), .present)
+        XCTAssertEqual(details.presence(.template), .absent)
+        XCTAssertEqual(details.presence(.grid), .notChecked)
+        func entry(_ action: DiagnosticsEntry.Action, _ sync: Sync) -> DiagnosticsEntry {
+            DiagnosticsEntry(timestamp: Date(timeIntervalSince1970: 0), appVersion: "1", commitShort: "abcdef1",
+                             channel: .debug, osVersion: "17", action: action, outcome: .failure, durationMs: 5,
+                             schoolSync: sync)
+        }
+        let decoder = JSONDecoder()
+        func decode(_ object: [String: Any]) throws -> DiagnosticsEntry {
+            try decoder.decode(DiagnosticsEntry.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        for action in [DiagnosticsEntry.Action.schoolTerms, .schoolSchedule, .schoolGrades, .schoolRestore] {
+            let data = try JSONEncoder().encode(entry(action, details))
+            XCTAssertEqual(try decoder.decode(DiagnosticsEntry.self, from: data).schoolSync, details)
+        }
+        for action in [DiagnosticsEntry.Action.launch, .schoolLogin, .saveCourse] {
+            XCTAssertNil(entry(action, details).schoolSync)
+        }
+        for status in [-1, 0, 99, 600, 202499990001] { XCTAssertNil(Sync(stage: .termGet, httpStatus: status).httpStatus) }
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry(.schoolTerms, details)))
+                                   as? [String: Any])
+        let fields = try XCTUnwrap(object["schoolSync"] as? [String: Any])
+        let secret = "学号202499990001 https://example.invalid/?xnxq01id=2026-2027-1"
+        for (key, value) in [("stage", secret as Any), ("reason", secret), ("markers", [secret]), ("present", [secret]),
+                             ("absent", [secret])] {
+            var invalid = fields
+            invalid[key] = value
+            object["schoolSync"] = invalid
+            XCTAssertThrowsError(try decode(object), key)
+        }
+        // An unknown field is dropped, and a value out of range is not kept.
+        var extended = fields
+        extended["detail"] = secret
+        extended["httpStatus"] = 202499990001
+        object["schoolSync"] = extended
+        object["url"] = secret
+        let cleaned = try decode(object)
+        XCTAssertNil(cleaned.schoolSync?.httpStatus)
+        let text = String(decoding: try JSONEncoder().encode(cleaned), as: UTF8.self)
+        for part in ["202499990001", "example.invalid", "2026-2027", "学号"] { XCTAssertFalse(text.contains(part), part) }
+        // The action decides, also for a file edited by hand.
+        object["action"] = "launch"
+        XCTAssertNil(try decode(object).schoolSync)
+    }
+
+    func testCourseRowsOfDifferentOriginsKeepSeparateIdentities() throws {
+        let id = UUID()
+        let rows = try [CourseSource.manual, .imported, .schoolSynced].map { source in
+            try LocalCourse(id: id, name: "示例", day: 1, startSection: 1, endSection: 2, weeksRaw: "1", parsedWeeks: [1],
+                            campus: .huangjiahu, termId: "2026-2027-1", source: source)
+        }
+        XCTAssertEqual(Set(rows.map(\.id)).count, 1)
+        XCTAssertEqual(Set(rows.map(\.rowID)).count, 3)
+    }
+
     func testIndex() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "native", withExtension: "json"))
         let index = try JSONDecoder().decode(NativeIndex.self, from: Data(contentsOf: url))

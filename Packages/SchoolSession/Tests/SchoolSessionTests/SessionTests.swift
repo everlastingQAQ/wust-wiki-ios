@@ -442,7 +442,12 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         let actor = session(network)
         try await actor.loginInteractively()
         let date = try XCTUnwrap(CampusCalendar.date("2026-09-07"))
-        await expectFailure(.parseFailure) { _ = try await actor.fetchTerms(on: date) }
+        let trace = SchoolSyncTrace()
+        let terms = try await actor.fetchTerms(on: date, trace: trace)
+        XCTAssertTrue(terms.allSatisfy { $0.week1Monday == nil })
+        XCTAssertEqual(trace.warning?.stage, .calendarParse)
+        XCTAssertEqual(trace.warning?.reason, .invalidWeek)
+        XCTAssertEqual(trace.warning?.presence(.weekLabel), .present)
     }
 
     func testAcademicRequestsAndCookieRotation() async throws {
@@ -470,7 +475,7 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(requests[2].headers["Cookie"], "JSESSIONID=rotated")
         XCTAssertEqual(String(decoding: try XCTUnwrap(requests[2].body), as: UTF8.self), "rq=2026-09-07")
         XCTAssertEqual(String(decoding: try XCTUnwrap(requests[4].body), as: UTF8.self),
-                       "csrf=synthetic%26value&kbjcmsid=demo&xnxq01id=2026-2027-1&zc=")
+                       "csrf=synthetic%26value&xnxq01id=2026-2027-1&zc=&kbjcmsid=demo")
         XCTAssertEqual(String(decoding: try XCTUnwrap(requests[6].body), as: UTF8.self),
                        "csrf=synthetic&kcmc=&kcxz=&kksj=&sfxsbcxq=1&xsfs=all")
         let snapshot = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)

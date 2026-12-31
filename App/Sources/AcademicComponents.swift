@@ -1,4 +1,5 @@
 import Observation
+import SchoolSession
 import SwiftUI
 import WikiContract
 import WikiCore
@@ -8,13 +9,28 @@ import WikiCore
 final class LocalAction {
     private(set) var running = false
     var failed = false
+    private(set) var problem: LocalPersistence.Problem?
+
+    /// Nothing was saved. Say what the person can do about it.
+    var advice: String {
+        switch problem {
+        case .staleCourse: "这门课程已被修改或删除，本次编辑没有保存。请关闭后重新打开。"
+        case .stalePreview: "预览后课表或学期有变化，本次没有导入。请重新预览。"
+        default: "本机数据没有更改。请检查存储空间，或在“个人”中查看本机数据状态后重试。"
+        }
+    }
 
     func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !running else { return }
         running = true
         Task {
             defer { running = false }
-            do { try await operation() } catch { failed = true }
+            do {
+                try await operation()
+            } catch {
+                problem = error as? LocalPersistence.Problem
+                failed = true
+            }
         }
     }
 }
@@ -27,8 +43,25 @@ extension View {
             .alert("操作未完成", isPresented: $state.failed) {
                 Button("好", role: .cancel) {}
             } message: {
-                Text("本机数据没有更改。请检查存储空间，或在“个人”中查看本机数据状态后重试。")
+                Text(action.advice)
             }
+    }
+}
+
+/// The week a person was looking at when they opened a course. It is not always the current one.
+struct ViewedWeek: Equatable {
+    let number: Int
+    let current: Int?
+
+    /// Only the current week is called 本周.
+    var title: String { number == current ? "本周" : "第 \(number) 周" }
+
+    func isTaught(_ course: LocalCourse) -> Bool? { course.parsedWeeks?.contains(number) }
+
+    func note(_ course: LocalCourse) -> String? {
+        guard let taught = isTaught(course) else { return nil }
+        if number == current { return taught ? "本周" : "非本周" }
+        return title + (taught ? "有课" : "无课")
     }
 }
 
@@ -74,7 +107,9 @@ extension LocalCourse {
 // MARK: - Sheets
 
 enum ScheduleRoute: Identifiable {
-    case terms, create, createAt(day: Int, start: Int), detail(LocalCourse), slot(ScheduleSlot), pending([LocalCourse]), edit(LocalCourse)
+    case terms, create, createAt(day: Int, start: Int), edit(LocalCourse)
+    /// `week` is the week on screen, or nil when the courses were listed without one.
+    case detail(LocalCourse, week: Int?), slot(ScheduleSlot, week: Int?), pending([LocalCourse])
     case importSchedule, exportSchedule, login
 
     var id: String {
@@ -82,10 +117,10 @@ enum ScheduleRoute: Identifiable {
         case .terms: "terms"
         case .create: "create"
         case .createAt(let day, let start): "create.\(day).\(start)"
-        case .detail(let course): "detail.\(course.id)"
-        case .slot(let slot): "slot.\(slot.id)"
+        case .detail(let course, _): "detail.\(course.rowID)"
+        case .slot(let slot, _): "slot.\(slot.id)"
         case .pending: "pending"
-        case .edit(let course): "edit.\(course.id)"
+        case .edit(let course): "edit.\(course.rowID)"
         case .importSchedule: "import"
         case .exportSchedule: "export"
         case .login: "login"
@@ -104,12 +139,12 @@ extension View {
                 CourseEditorSheet(store: store, campus: campus)
             case .createAt(let day, let start):
                 CourseEditorSheet(store: store, campus: campus, day: day, start: start)
-            case .detail(let course):
-                CourseDetailSheet(store: store, campus: campus, course: course)
-            case .slot(let slot):
-                CourseListSheet(store: store, campus: campus, content: .slot(slot))
+            case .detail(let course, let week):
+                CourseDetailSheet(store: store, campus: campus, course: course, week: week)
+            case .slot(let slot, let week):
+                CourseListSheet(store: store, campus: campus, content: .slot(slot), week: week)
             case .pending(let courses):
-                CourseListSheet(store: store, campus: campus, content: .pending(courses))
+                CourseListSheet(store: store, campus: campus, content: .pending(courses), week: nil)
             case .edit(let course):
                 CourseEditorSheet(store: store, campus: campus, course: course)
             case .importSchedule:
@@ -181,7 +216,9 @@ struct LessonLine: Identifiable {
     var clock: String?
     var status = ScheduledLesson.Status.untimed
     var clashing = 1
-    var id: UUID { course.id }
+    /// Set where fictional rows stand beside real ones.
+    var isExample = false
+    var id: String { course.rowID }
 
     init(course: LocalCourse, clock: String?) {
         self.course = course
@@ -234,7 +271,8 @@ struct LessonRow: View {
     }
 
     private var place: String {
-        [course.sectionsText, course.location].filter { !$0.isEmpty }.joined(separator: " · ")
+        [course.sectionsText, course.location, line.isExample ? "虚构示例" : ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -342,49 +380,103 @@ struct TermNotice: View {
     }
 }
 
+/// Why a semester has no lesson, in words. 首页 and 课表 both use it.
+extension ScheduleStatus.Absence {
+    var title: String {
+        switch self {
+        case .neverSynced: "课表尚未同步"
+        case .confirmedEmpty: "本学期暂无课程"
+        case .otherTerm: "本学期没有课程"
+        case .unreadable: "课表暂时无法读取"
+        }
+    }
+
+    /// Only a missing or unreadable timetable asks for something to be done.
+    var needsAttention: Bool { self == .neverSynced || self == .unreadable }
+}
+
 struct EmptySchedule: View {
     let store: AppStore
     let campus: Campus
+    let status: ScheduleStatus
+    let absence: ScheduleStatus.Absence
     @Binding var route: ScheduleRoute?
     @State private var action = LocalAction()
     @Environment(\.dynamicTypeSize) private var size
 
+    private var detail: String {
+        switch absence {
+        case .neverSynced:
+            return "登录教务系统即可同步，也可以手动新建或从 JSON 文件导入。课表只保存在本机。"
+        case .confirmedEmpty:
+            let time = status.syncedAt.map { "\(syncTime($0, now: store.now)) 同步时，" } ?? ""
+            return time + "教务系统在 \(termTitle(status.termId))没有课程。选课后可重新同步，也可以手动新建。"
+        case .otherTerm(let term):
+            return "已保存的教务课表属于 \(termTitle(term))。"
+        case .unreadable:
+            return "原文件没有更改。请解锁设备后重试，或在“个人”中查看数据状态。"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("课表尚未同步").font(.headline).foregroundStyle(Palette.warn)
-                Text("登录教务系统即可同步，也可以手动新建或从 JSON 文件导入。课表只保存在本机。")
+                Text(absence.title).font(.headline)
+                    .foregroundStyle(absence.needsAttention ? Palette.warn : Palette.ink)
+                Text(detail)
                     .font(.subheadline)
                     .foregroundStyle(Palette.ink2)
             }
-            Button(store.school.scope == nil ? "登录并同步课表" : "同步课表") {
-                syncSchedule(store, campus: campus, route: $route)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("schedule.empty")
+            if case .otherTerm(let term) = absence {
+                Button("显示 \(termTitle(term))课表") { Task { await store.showSavedSchoolTerm() } }
+                    .buttonStyle(CapsuleButtonStyle(kind: .filled))
+                    .disabled(store.school.busy)
+                    .accessibilityIdentifier("schedule.empty.saved")
             }
-            .buttonStyle(CapsuleButtonStyle(kind: .filled))
-            .disabled(store.school.busy)
-            .accessibilityIdentifier("schedule.empty.sync")
-            if size.isAccessibilitySize {
-                VStack(spacing: 10) { otherSources }
+            if absence == .unreadable {
+                Button("重试读取") { action.perform { await store.retryStorage() } }
+                    .buttonStyle(CapsuleButtonStyle(kind: .filled))
+                    .accessibilityIdentifier("schedule.empty.retry")
             } else {
-                HStack(spacing: 10) { otherSources }
+                sync
+                if !status.localUnreadable { local }
             }
-            Button {
-                action.perform { try await store.loadExampleSchedule(campus: campus) }
-            } label: {
-                Text("加载示例课表")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.tint)
-                    .frame(maxWidth: .infinity, minHeight: Metrics.target)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("schedule.examples")
         }
         .padding(.top, Metrics.inset)
         .padding(.horizontal, Metrics.inset)
-        .padding(.bottom, 6)
+        .padding(.bottom, absence == .unreadable || status.localUnreadable ? Metrics.inset : 6)
         .card(Palette.inset)
         .localAction(action)
+    }
+
+    private var sync: some View {
+        Button(store.school.scope == nil ? "登录并同步课表" : "同步课表") {
+            syncSchedule(store, campus: campus, route: $route)
+        }
+        .buttonStyle(CapsuleButtonStyle(kind: absence == .neverSynced ? .filled : .plain, fill: Palette.paper))
+        .disabled(store.school.busy)
+        .accessibilityIdentifier("schedule.empty.sync")
+    }
+
+    @ViewBuilder private var local: some View {
+        if size.isAccessibilitySize {
+            VStack(spacing: 10) { otherSources }
+        } else {
+            HStack(spacing: 10) { otherSources }
+        }
+        Button {
+            action.perform { try await store.loadExampleSchedule(campus: campus) }
+        } label: {
+            Text("加载示例课表")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Palette.tint)
+                .frame(maxWidth: .infinity, minHeight: Metrics.target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("schedule.examples")
     }
 
     @ViewBuilder private var otherSources: some View {
@@ -396,9 +488,91 @@ struct EmptySchedule: View {
     }
 }
 
+/// The school answered with something that would replace a usable timetable. Nothing has changed yet.
+struct SchoolProposalNotice: View {
+    let store: AppStore
+    let proposal: SchoolProposal
+
+    static func text(_ proposal: SchoolProposal, saved: SchoolSyncedTimetable?) -> String {
+        let new = termTitle(proposal.timetable.termId)
+        let old = saved.map { termTitle($0.termId) } ?? "已保存的"
+        return switch proposal.reason {
+        case .empty: "教务系统返回的 \(new)课表没有课程，已保留 \(old)课表。请先到教务系统核对，再决定是否替换。"
+        case .pendingOnly: "教务系统返回的 \(new)课表没有可识别的上课时间，已保留 \(old)课表。是否替换？"
+        case .differentTerm: "已获取 \(new)课表。本机只保存一个学期的教务课表，替换后将移除 \(old)课表。"
+        case .tentative: "教务系统没有标明当前学期，返回了 \(new)课表。替换后将移除 \(old)课表。"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Notice(Self.text(proposal, saved: store.school.timetable), symbol: "arrow.triangle.2.circlepath")
+                .accessibilityIdentifier("school.proposal")
+            HStack(spacing: 10) {
+                Button("保留现有课表") { store.declineSchoolProposal() }
+                    .buttonStyle(CapsuleButtonStyle())
+                    .accessibilityIdentifier("school.proposal.keep")
+                Button("替换并显示") { Task { await store.acceptSchoolProposal() } }
+                    .buttonStyle(CapsuleButtonStyle(kind: .destructive))
+                    .accessibilityIdentifier("school.proposal.replace")
+            }
+            .disabled(store.school.busy)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// The portal did not offer the requested semester. The person chooses, the app never guesses.
+struct SchoolTermMenu: View {
+    let store: AppStore
+    let campus: Campus
+
+    var body: some View {
+        Menu("选择其他学期") {
+            ForEach(store.school.choices, id: \.self) { term in
+                Button(termTitle(term)) {
+                    Task { await store.refreshSchoolTimetable(termId: term, campus: campus) }
+                }
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(minHeight: Metrics.target)
+        .disabled(store.school.busy || store.school.scope == nil)
+        .accessibilityIdentifier("school.chooseTerm")
+    }
+}
+
+/// Everything about the school timetable that 课表 has to say above the lessons.
+struct SchoolScheduleNotices: View {
+    let store: AppStore
+    let campus: Campus
+
+    private var school: SchoolAccount { store.school }
+
+    var body: some View {
+        if let proposal = school.proposal {
+            SchoolProposalNotice(store: store, proposal: proposal).cardRow().card(Palette.inset).padding(.top, 14)
+        } else if let message = store.scheduleNotice, !school.busy {
+            VStack(alignment: .leading, spacing: 0) {
+                Notice(message).accessibilityIdentifier("schedule.schoolNotice")
+                if school.unavailableTerm != nil, !school.choices.isEmpty {
+                    SchoolTermMenu(store: store, campus: campus)
+                }
+            }
+            .cardRow()
+            .card(Palette.inset)
+            .padding(.top, 14)
+        }
+        if school.calendarOutdated, school.timetable?.termId == store.termId {
+            Notice("本次未能更新校历，教学周仍按之前确认的日期计算。", symbol: "calendar", tint: Palette.ink2)
+                .cardRow().card(Palette.inset).padding(.top, 14)
+        }
+    }
+}
+
 struct ExampleScheduleNotice: View {
     let store: AppStore
-    var text = "以上为虚构的示例课程"
+    let text: String
     @State private var action = LocalAction()
 
     var body: some View {
@@ -443,6 +617,27 @@ struct PendingCourseText: View {
     }
 }
 
+/// The school's own remarks. They name arrangements without a weekday or a section.
+struct SchoolNotes: View {
+    let notes: [String]
+
+    var body: some View {
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionTitle("教务备注", top: 0)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        Text(note).font(.subheadline).foregroundStyle(Palette.ink)
+                    }
+                }
+                .cardRow()
+                .card(Palette.inset)
+            }
+            .accessibilityIdentifier("schedule.notes")
+        }
+    }
+}
+
 /// Courses that have no place in the grid yet.
 struct PendingCourses: View {
     let courses: [LocalCourse]
@@ -452,8 +647,9 @@ struct PendingCourses: View {
         if !courses.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 SectionTitle("排课时间待确认", top: 0).accessibilityIdentifier("schedule.pending")
-                CardRows(courses) { course in
-                    Button { route = course.source == .schoolSynced ? .detail(course) : .edit(course) } label: {
+                CardRows(courses.map { LessonLine(course: $0, clock: nil) }) { line in
+                    let course = line.course
+                    Button { route = course.source == .schoolSynced ? .detail(course, week: nil) : .edit(course) } label: {
                         HStack(spacing: Metrics.badgeGap) {
                             PendingCourseText(course: course)
                             Text(course.source == .schoolSynced ? "查看" : "补全")

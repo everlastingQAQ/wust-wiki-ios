@@ -17,7 +17,8 @@ public actor SchoolSessionActor {
 
     private struct Flight {
         let id = UUID()
-        let task: Task<SchoolResult, any Error>
+        let trace = SchoolSyncTrace()
+        var waiters: [UUID: CheckedContinuation<SchoolResult, any Error>] = [:]
     }
 
     private let client: SchoolAuthClient
@@ -29,7 +30,8 @@ public actor SchoolSessionActor {
     private var cookies = SchoolCookieJar()
     private var loginTask: Task<SchoolCookieJar, any Error>?
     private var flights: [Key: Flight] = [:]
-    private var lastRead: Flight?
+    private var reads: [UUID: Task<Void, Never>] = [:]
+    private var lastRead: UUID?
     private var pendingRemoval: SchoolAccountScope?
     public private(set) var state: SchoolSessionState = .signedOut
 
@@ -109,10 +111,24 @@ public actor SchoolSessionActor {
         }
     }
 
-    public func fetchTerms(on date: Date = Date(), scope expected: SchoolAccountScope? = nil) async throws -> [SchoolSyncedTerm] {
+    public func fetchTerms(on date: Date = Date(), scope expected: SchoolAccountScope? = nil,
+                           trace: SchoolSyncTrace? = nil) async throws -> [SchoolSyncedTerm] {
         let query = SchoolQuery.terms(day: CampusCalendar.dayString(date))
-        return try await fetch(query, expecting: expected) {
+        return try await fetch(query, expecting: expected, trace: trace) {
             if case .terms(let value) = $0 { return value }
+            return nil
+        }
+    }
+
+    /// One page discovery, one optional date label and one submission. Without `termId` the portal's
+    /// own active semester is requested. The caller decides whether to commit the result.
+    public func fetchSchedule(termId: String? = nil, campus: CampusID = .huangjiahu, on date: Date = Date(),
+                              scope expected: SchoolAccountScope? = nil,
+                              trace: SchoolSyncTrace? = nil) async throws -> SchoolScheduleSync {
+        guard termId.map(SchoolParsers.validTerm) ?? true else { throw SchoolSyncError.parseFailure }
+        let query = SchoolQuery.schedule(termId: termId, campus: campus, day: CampusCalendar.dayString(date))
+        return try await fetch(query, expecting: expected, trace: trace) {
+            if case .schedule(let value) = $0 { return value }
             return nil
         }
     }
@@ -126,42 +142,29 @@ public actor SchoolSessionActor {
         }
     }
 
-    public func fetchGrades(termId: String? = nil, scope expected: SchoolAccountScope? = nil) async throws -> SchoolSyncedGrades {
-        try await fetch(.grades(termId: termId), expecting: expected) {
+    public func fetchGrades(termId: String? = nil, scope expected: SchoolAccountScope? = nil,
+                            trace: SchoolSyncTrace? = nil) async throws -> SchoolSyncedGrades {
+        try await fetch(.grades(termId: termId), expecting: expected, trace: trace) {
             if case .grades(let value) = $0 { return value }
             return nil
         }
     }
 
     private func fetch<Value: Sendable>(_ query: SchoolQuery, expecting expected: SchoolAccountScope?,
+                                        trace: SchoolSyncTrace? = nil,
                                         unpack: (SchoolResult) -> Value?) async throws -> Value {
         guard case .authenticated(let current) = state, let connection else { throw SchoolSyncError.sessionExpired }
         if let expected, expected != current { throw SchoolSyncError.cancelled }
         try check(current)
         let key = Key(scope: current, query: query)
-        let flight: Flight
-        if let existing = flights[key] {
-            flight = existing
-        } else {
-            // Different requests must not interleave cookie rotation or observe an
-            // unverified renewal. Identical queries still share one flight.
-            let previous = lastRead?.task
-            flight = Flight(task: Task {
-                if let previous { _ = await previous.result }
-                return try await performRead(query, on: connection, scope: current)
-            })
-            flights[key] = flight
-            lastRead = flight
-        }
-        defer {
-            if flights[key]?.id == flight.id { flights[key] = nil }
-            if lastRead?.id == flight.id { lastRead = nil }
-        }
+        let flight = flights[key] ?? start(key, on: connection)
+        let waiter = UUID()
+        defer { trace?.adopt(flight.trace) }
         do {
             let result = try await withTaskCancellationHandler {
-                try await flight.task.value
+                try await withCheckedThrowingContinuation { flights[key]?.waiters[waiter] = $0 }
             } onCancel: {
-                flight.task.cancel()
+                Task { await self.leave(waiter, key: key, flight: flight.id) }
             }
             try check(current)
             guard state == .authenticated(current) else { throw SchoolSyncError.sessionExpired }
@@ -171,6 +174,39 @@ public actor SchoolSessionActor {
             try check(current)
             throw SchoolSyncError.sanitized(error)
         }
+    }
+
+    /// Different requests must not interleave cookie rotation or observe an unverified renewal.
+    /// Identical queries still share one flight.
+    private func start(_ key: Key, on connection: SchoolConnection) -> Flight {
+        let flight = Flight()
+        let previous = lastRead.flatMap { reads[$0] }
+        flights[key] = flight
+        lastRead = flight.id
+        reads[flight.id] = Task {
+            await previous?.value
+            let result: Result<SchoolResult, any Error>
+            do {
+                result = .success(try await SchoolSyncTrace.$current.withValue(flight.trace) {
+                    try await performRead(key.query, on: connection, scope: key.scope)
+                })
+            } catch { result = .failure(error) }
+            reads[flight.id] = nil
+            guard let finished = flights[key], finished.id == flight.id else { return }
+            flights[key] = nil
+            for waiter in finished.waiters.values { waiter.resume(with: result) }
+        }
+        return flight
+    }
+
+    /// One caller giving up leaves the read running for the others.
+    private func leave(_ waiter: UUID, key: Key, flight: UUID) {
+        guard flights[key]?.id == flight, let continuation = flights[key]?.waiters.removeValue(forKey: waiter) else { return }
+        if flights[key]?.waiters.isEmpty == true {
+            reads[flight]?.cancel()
+            flights[key] = nil
+        }
+        continuation.resume(throwing: SchoolSyncError.cancelled)
     }
 
     // Finish the scope check and commit before letting a different query use
@@ -188,6 +224,12 @@ public actor SchoolSessionActor {
             if updatedCookies.cookies != cookies.cookies { try save(updatedCookies, for: current) }
             return result
         } catch {
+            // The portal may already have retired the previous cookie. A page we could not read, or a
+            // cancelled refresh, must not leave only that one on disk.
+            if scope == current, state == .authenticated(current), let accepted = await connection.confirmedJar,
+               scope == current, state == .authenticated(current), accepted.cookies != cookies.cookies {
+                try? commit(accepted, for: current)
+            }
             try check(current)
             let failure = SchoolSyncError.sanitized(error)
             if failure == .sessionExpired, state == .authenticated(current) { try expire(current) }
@@ -195,24 +237,34 @@ public actor SchoolSessionActor {
         }
     }
 
+    /// Callers currently suspended on a shared read.
+    var waitingReaders: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
+
     private func check(_ expected: SchoolAccountScope) throws {
         guard scope == expected, generation == expected.generation, !Task.isCancelled else { throw SchoolSyncError.cancelled }
     }
 
     private func save(_ jar: SchoolCookieJar, for scope: SchoolAccountScope) throws {
+        try check(scope)
+        try commit(jar, for: scope)
+    }
+
+    private func commit(_ jar: SchoolCookieJar, for scope: SchoolAccountScope) throws {
         let snapshot = Snapshot(scope: scope, cookies: jar.cookies.filter { $0.retainedName != nil })
         guard let data = try? JSONEncoder().encode(snapshot) else { throw SchoolSyncError.storageFailure }
-        try check(scope)
         do {
             try credentials.save(data, for: scope)
             cookies = jar
         } catch { throw SchoolSyncError.storageFailure }
     }
 
-    private func revoke() {
+    private func revoke(_ reason: SchoolSyncError) {
         loginTask?.cancel()
         loginTask = nil
-        for flight in flights.values { flight.task.cancel() }
+        for flight in flights.values {
+            reads[flight.id]?.cancel()
+            for waiter in flight.waiters.values { waiter.resume(throwing: reason) }
+        }
         flights.removeAll()
         lastRead = nil
         connection = nil
@@ -228,10 +280,22 @@ public actor SchoolSessionActor {
     }
 
     private func expire(_ current: SchoolAccountScope) throws {
-        revoke()
         state = .expired(current)
         pendingRemoval = current
-        try clearCredentials()
+        // Waiting readers need to know when the old session could not be erased.
+        let cleanup = Result { try clearCredentials() }
+        if case .failure = cleanup { revoke(.storageFailure) } else { revoke(.sessionExpired) }
+        try cleanup.get()
+    }
+
+    /// Retry an earlier cleanup, in this process or after a relaunch. Never restores the scope.
+    public func discard(_ revoked: SchoolAccountScope) throws {
+        guard state != .authenticated(revoked), state != .authenticating || scope != revoked else {
+            throw SchoolSyncError.cancelled
+        }
+        generation = max(generation, min(revoked.generation, UInt64.max - 1))
+        do { try credentials.clear(for: revoked) } catch { throw SchoolSyncError.storageFailure }
+        if pendingRemoval == revoked { pendingRemoval = nil }
     }
 
     /// Invalidate before touching storage. A remote failure never restores local data.
@@ -242,7 +306,7 @@ public actor SchoolSessionActor {
         if let scope { pendingRemoval = scope }
         scope = nil
         state = .signedOut
-        revoke()
+        revoke(.cancelled)
         if !retired.cookies.isEmpty {
             Task { [client] in await client.remoteLogout(cookies: retired) }
         }

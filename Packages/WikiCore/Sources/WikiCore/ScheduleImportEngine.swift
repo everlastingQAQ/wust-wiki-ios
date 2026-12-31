@@ -18,11 +18,12 @@ public enum ScheduleImportEngine {
     public static let maxLessons = 2_000
 
     public enum Failure: Error, Equatable, Sendable {
-        case tooLarge, tooManyLessons, invalidFile, unsupportedVersion, unsupportedProvider, credentials
+        case tooLarge, tooManyLessons, invalidFile, unsupportedVersion, unsupportedProvider, credentials, schoolRows
     }
 
     /// The caller selects a destination term before confirming. Nothing is written during preview.
-    public static func preview(data: Data, existing: [LocalCourse], targetTerm: String,
+    /// `school` rows only take part in the conflict check. They are never duplicates or written.
+    public static func preview(data: Data, existing: [LocalCourse], school: [LocalCourse] = [], targetTerm: String,
                                campus: CampusID) throws -> ScheduleImportPreview {
         guard data.count <= maxBytes else { throw Failure.tooLarge }
         guard !targetTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -43,6 +44,8 @@ public enum ScheduleImportEngine {
                 guard !bundle.termId.isEmpty, bundle.courses.allSatisfy({ $0.termId == bundle.termId }) else {
                     throw Failure.invalidFile
                 }
+                // An account's rows belong to its scoped cache. A file cannot introduce them.
+                guard bundle.courses.allSatisfy({ $0.source != .schoolSynced }) else { throw Failure.schoolRows }
                 sourceTerm = clean(bundle.termId)
                 incoming = try bundle.courses.map { row in
                     let weeks = clean(row.weeksRaw)
@@ -95,7 +98,8 @@ public enum ScheduleImportEngine {
             additions.append(course)
         }
         return ScheduleImportPreview(sourceTerm: sourceTerm, targetTerm: targetTerm, courses: additions,
-            duplicateCount: incoming.count - additions.count, conflictingIDs: conflicts(selected, additions))
+            duplicateCount: incoming.count - additions.count,
+            conflictingIDs: conflicts(selected + school.filter { $0.termId == targetTerm }, additions))
     }
 
     private static func clean(_ text: String, multiline: Bool = false) -> String {

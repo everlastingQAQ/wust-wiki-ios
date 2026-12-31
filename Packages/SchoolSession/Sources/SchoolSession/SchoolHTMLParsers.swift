@@ -31,11 +31,27 @@ final class PortalHTML {
     /// Whitespace inside an identifier must never be silently removed.
     var inlineText: String {
         switch tag {
-        case "": raw
+        case "": raw.trimmed.isEmpty ? "" : raw
         case "script", "style", "template", "noscript": ""
         case "br": " "
         default: children.map(\.inlineText).joined()
         }
+    }
+
+    /// A table value as it appears on the page. Inline markup never splits a code or a decimal,
+    /// while a line break, a block or a typed space still separates two words.
+    var rendered: String {
+        func collect(_ node: PortalHTML) -> String {
+            switch node.tag {
+            case "": return node.raw
+            case "script", "style", "template", "noscript": return ""
+            case "br": return " "
+            case "div", "p", "li", "ul", "ol", "table", "tr", "td", "th":
+                return " " + node.children.map(collect).joined() + " "
+            default: return node.children.map(collect).joined()
+            }
+        }
+        return children.map(collect).joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private var inactive: Bool {
@@ -91,7 +107,8 @@ final class PortalHTML {
             node.tag == "input" && node["type"]?.lowercased() == "password"
         }
         // Some expired endpoints return only a fragment with a single control.
-        if children.count == 1, let only = children.first, !only.inactive,
+        let visible = children.filter { !$0.tag.isEmpty || !$0.raw.trimmed.isEmpty }
+        if visible.count == 1, let only = visible.first, !only.inactive,
            password(only) || (only.tag == "html" && only.children.allSatisfy({ $0.tag.isEmpty }) && only.loginHeading) {
             return true
         }
@@ -146,6 +163,17 @@ final class PortalHTML {
         return result
     }
 
+    /// Rows of this table only. A table nested in one of its cells keeps its own rows.
+    var tableRows: [PortalHTML] {
+        children.flatMap { child -> [PortalHTML] in
+            switch child.tag {
+            case "tr": [child] + child.tableRows
+            case "thead", "tbody", "tfoot", "form": child.tableRows
+            default: []
+            }
+        }
+    }
+
     func one(_ name: String, id: String) throws -> PortalHTML {
         let matches = descendants(name).filter { $0["id"] == id }
         guard matches.count == 1, let element = matches.first, element.closed else { throw SchoolSyncError.parseFailure }
@@ -171,7 +199,9 @@ final class PortalHTML {
             if input.first != "<" {
                 let end = input.firstIndex(of: "<") ?? input.endIndex
                 let text = String(input[..<end])
-                if !text.trimmed.isEmpty { stack.last?.children.append(PortalHTML("", raw: text.decodedHTML)) }
+                if !text.isEmpty {
+                    stack.last?.children.append(PortalHTML("", raw: text.trimmed.isEmpty ? " " : text.decodedHTML))
+                }
                 input = input[end...]
                 continue
             }
@@ -287,13 +317,29 @@ extension String {
     }
 }
 
-struct PortalForm {
-    let element: PortalHTML
-    let fields: [String: String]
-    let options: [String: [String]]
+struct SchoolFormField: Equatable, Sendable {
+    let name: String
+    var value: String
+}
 
-    init(document: PortalHTML, id: String, page: URL, destination: URL) throws {
-        let element = try document.one("form", id: id)
+struct PortalForm {
+    /// `single` rejects every repeated name. `repeating` accepts the row metadata the timetable
+    /// page keeps beside its controls, in document order, exactly as a browser would submit it.
+    enum Policy { case single, repeating }
+
+    // Two different values for one of these would change what is requested or how it is authorized.
+    static let critical: Set<String> = ["xnxq01id", "kbjcmsid", "zc"]
+    private static let antiForgery = ["csrf", "xsrf", "token", "nonce", "forgery", "authenticity", "viewstate", "eventvalidation"]
+
+    let element: PortalHTML
+    let pairs: [SchoolFormField]
+    let options: [String: [String]]
+    var fields: [String: String] { Dictionary(pairs.map { ($0.name, $0.value) }) { first, _ in first } }
+
+    init(document: PortalHTML, id: String, page: URL, destination: URL, policy: Policy = .single) throws {
+        guard let element = try? document.one("form", id: id) else {
+            throw SchoolSyncError.at(.missingForm, .parseFailure)
+        }
         let action = (element["action"] ?? "").trimmed
         let resolved: URL?
         if action.isEmpty && destination == SchoolEndpoints.gradeList {
@@ -307,27 +353,88 @@ struct PortalForm {
               resolved.host == destination.host, resolved.path == destination.path,
               resolved.query == nil || URLComponents(url: resolved, resolvingAgainstBaseURL: true)?.queryItems ==
                 URLComponents(url: destination, resolvingAgainstBaseURL: true)?.queryItems else {
-            throw SchoolSyncError.unsupportedPortalResponse
+            throw SchoolSyncError.at(.methodOrAction)
         }
-        var fields: [String: String] = [:]
+        var pairs: [SchoolFormField] = []
+        var names: [String: Int] = [:]
         var choices: [String: [String]] = [:]
-        for input in element.descendants("input") where input["disabled"] == nil {
-            guard let key = input["name"], !key.isEmpty, input["type"]?.lowercased() == "hidden" else { continue }
-            guard fields[key] == nil else { throw SchoolSyncError.unsupportedPortalResponse }
-            fields[key] = input["value"] ?? ""
+        func append(_ name: String, _ values: [String], select: Bool) throws {
+            let key = name.lowercased()
+            let once = policy == .single || Self.critical.contains(key) || Self.antiForgery.contains(where: key.contains)
+            names[key, default: 0] += 1
+            if once, names[key] != 1 { throw SchoolSyncError.at(select ? .ambiguousSelect : .repeatedHidden) }
+            pairs += values.map { SchoolFormField(name: name, value: $0) }
         }
-        for select in element.descendants("select") where select["disabled"] == nil {
-            guard let key = select["name"], !key.isEmpty else { continue }
-            let items = select.descendants("option").filter { $0["disabled"] == nil }
-            let selected = items.filter { $0["selected"] != nil }
-            guard fields[key] == nil, selected.count <= 1, let active = selected.first ?? items.first else {
-                throw SchoolSyncError.unsupportedPortalResponse
+        for control in element.descendants() where control["disabled"] == nil {
+            guard let name = control["name"], !name.isEmpty else { continue }
+            switch control.tag {
+            case "input":
+                let type = control["type"]?.trimmed.lowercased() ?? "text"
+                if type == "hidden" {
+                    try append(name, [control["value"] ?? ""], select: false)
+                } else if policy == .repeating {
+                    if ["", "text", "search", "tel", "number", "date"].contains(type) {
+                        try append(name, [control["value"] ?? ""], select: false)
+                    } else if ["checkbox", "radio"].contains(type), control["checked"] != nil {
+                        try append(name, [control["value"] ?? "on"], select: false)
+                    }
+                }
+            case "textarea" where policy == .repeating:
+                try append(name, [control.inlineText], select: false)
+            case "select":
+                let items = control.descendants("option").filter { $0["disabled"] == nil }
+                let selected = items.filter { $0["selected"] != nil }
+                let strict = policy == .single || Self.critical.contains(name.lowercased())
+                if !strict, items.isEmpty { continue }
+                guard selected.count <= 1 || (!strict && control["multiple"] != nil) else {
+                    throw SchoolSyncError.at(.ambiguousSelect)
+                }
+                guard let first = items.first else { throw SchoolSyncError.at(.absentChoice) }
+                choices[name] = items.map(\.optionValue)
+                try append(name, (selected.isEmpty ? [first] : selected).map(\.optionValue), select: true)
+            default: break
             }
-            choices[key] = items.map { $0["value"] ?? $0.text }
-            fields[key] = active["value"] ?? active.text
         }
         self.element = element
-        self.fields = fields
+        self.pairs = pairs
         self.options = choices
+    }
+
+    /// Change one control in place, or add it when the page submits none.
+    func submitting(_ changes: [SchoolFormField]) -> [SchoolFormField] {
+        var result = pairs
+        for change in changes {
+            if let index = result.firstIndex(where: { $0.name == change.name }) {
+                result[index].value = change.value
+            } else {
+                result.append(change)
+            }
+        }
+        return result
+    }
+}
+
+extension PortalHTML {
+    var optionValue: String { self["value"] ?? text }
+
+    /// Every enabled control with this name, whatever its type. Reading never submits.
+    func controls(_ name: String) -> [PortalHTML] {
+        descendants().filter {
+            ["input", "select", "textarea"].contains($0.tag) && $0["disabled"] == nil
+                && $0["name"]?.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    /// The one value a control currently holds, or nil if it is missing or ambiguous.
+    func reflected(_ name: String) -> String? {
+        let matches = controls(name)
+        guard matches.count == 1, let control = matches.first else { return nil }
+        guard control.tag == "select" else {
+            return control.tag == "input" ? control["value"] ?? "" : control.inlineText
+        }
+        let items = control.descendants("option").filter { $0["disabled"] == nil }
+        let selected = items.filter { $0["selected"] != nil }
+        guard selected.count <= 1 else { return nil }
+        return (selected.first ?? items.first)?.optionValue
     }
 }

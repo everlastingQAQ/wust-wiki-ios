@@ -13,6 +13,8 @@ struct ScheduleImportExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectingFile = false
     @State private var pasted = ""
+    /// Kept while a preview is open, so that it can be repeated after the timetable changes.
+    @State private var source: Data?
     @State private var busy = false
     @State private var message: String?
     @State private var preview: ScheduleImportPreview?
@@ -89,6 +91,13 @@ struct ScheduleImportExportSheet: View {
     }
 
     @ViewBuilder private func previewSections(_ result: ScheduleImportPreview) -> some View {
+        let current = store.isCurrent(result)
+        if !current {
+            Section {
+                Notice("预览后课表或学期有变化，请重新预览再导入。").accessibilityIdentifier("transfer.stale")
+                Button("重新预览") { Task { await makePreview(again: true) } }.disabled(source == nil)
+            }
+        }
         Section {
             if let source = result.sourceTerm, source != result.targetTerm {
                 LabeledContent("原学期", value: termTitle(source))
@@ -104,13 +113,16 @@ struct ScheduleImportExportSheet: View {
                     dismiss()
                 }
             }
-            .disabled(result.newCount == 0)
+            .disabled(result.newCount == 0 || !current)
             .accessibilityIdentifier("transfer.apply")
-            Button("重新选择") { preview = nil }
+            Button("重新选择") {
+                preview = nil
+                source = nil
+            }
         } header: {
             Text("导入预览")
         } footer: {
-            Text("已有课程会保留。时间冲突和待确认的课程也会添加，导入后可逐项编辑。")
+            Text("时间冲突包括与教务课表重叠的课程。已有课程会保留。时间冲突和待确认的课程也会添加，导入后可逐项编辑。")
         }
         if !result.courses.isEmpty {
             Section("新增课程") {
@@ -132,15 +144,22 @@ struct ScheduleImportExportSheet: View {
     }
 
     @ViewBuilder private var exportOptions: some View {
-        Section {
-            LabeledContent("学期", value: termTitle(store.termId))
-            LabeledContent("校区", value: campus.title)
-            LabeledContent("手动与导入课程", value: "\(store.manualCourses.count) 门")
-        } footer: {
-            Text("不包含教务同步课程。")
+        if let export {
+            // The file and its description come from the same snapshot.
+            Section {
+                LabeledContent("学期", value: termTitle(export.bundle.termId))
+                LabeledContent("校区", value: export.bundle.campus.title)
+                LabeledContent("手动与导入课程", value: "\(export.bundle.courses.count) 门")
+            } footer: {
+                Text("不包含教务同步课程。")
+            }
         }
         Section {
-            if let export {
+            if let export, isOutdated(export.bundle) {
+                Notice("学期或课程已变化，这份文件不再是当前课表。").accessibilityIdentifier("transfer.stale")
+                Button("重新生成") { Task { await prepareExport() } }
+                    .accessibilityIdentifier("transfer.regenerate")
+            } else if let export {
                 ShareLink(item: export.url) {
                     Label("分享 JSON 文件", systemImage: "square.and.arrow.up")
                 }
@@ -159,7 +178,11 @@ struct ScheduleImportExportSheet: View {
         }
     }
 
-    private func makePreview(file: URL? = nil) async {
+    private func isOutdated(_ bundle: ScheduleExportBundle) -> Bool {
+        bundle.termId != store.termId || bundle.campus != campus || bundle.courses != store.manualCourses
+    }
+
+    private func makePreview(file: URL? = nil, again: Bool = false) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -168,10 +191,13 @@ struct ScheduleImportExportSheet: View {
             let data: Data
             if let file {
                 data = try await Task.detached(priority: .userInitiated) { try ScheduleFiles.read(file) }.value
+            } else if again, let source {
+                data = source
             } else {
                 data = Data(pasted.utf8)
             }
             preview = try await store.importPreview(data, campus: campus)
+            source = data
             pasted = ""
         } catch {
             message = failureMessage(error)
@@ -181,7 +207,10 @@ struct ScheduleImportExportSheet: View {
     }
 
     private func prepareExport() async {
+        guard !busy else { return }
         busy = true
+        message = nil
+        copied = false
         defer { busy = false }
         let bundle = ScheduleExportBundle(exportedAtISO8601: ISO8601DateFormatter().string(from: store.now),
                                           termId: store.termId, campus: campus, courses: store.manualCourses)
@@ -201,6 +230,7 @@ struct ScheduleImportExportSheet: View {
         case .unsupportedProvider: "仅支持武科大网页课表快照。"
         case .unsupportedVersion: "暂不支持这个版本的课表，请使用 v1 文件。"
         case .credentials: "文件含有账号或登录凭据，已拒绝导入。请仅导出课表数据。"
+        case .schoolRows: "文件含有教务同步课程，已拒绝导入。教务课表请登录后同步。"
         case .invalidFile: "无法识别课表，请检查 JSON 格式、课程名称和星期。"
         case nil: "文件读写失败，请检查文件和本机存储空间。"
         }

@@ -40,12 +40,13 @@ struct WeekStrip: View {
     }
 
     private func chip(_ number: Int) -> some View {
-        Button { select(number) } label: {
-            WeekChip(number: number, map: WeekMap(week: number, courses: courses),
-                     selected: number == week, current: number == currentWeek)
+        let map = WeekMap(week: number, courses: courses)
+        return Button { select(number) } label: {
+            WeekChip(number: number, map: map, selected: number == week, current: number == currentWeek)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("第 \(number) 周" + (number == currentWeek ? "，本周" : "")))
+        .accessibilityValue(Text(map.hasLateLessons ? "第 10 节之后有课" : ""))
         .accessibilityAddTraits(number == week ? .isSelected : [])
         .accessibilityIdentifier("schedule.week.\(number)")
     }
@@ -83,13 +84,15 @@ private struct WeekChip: View {
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
-    /// Seven days by five double periods.
+    /// Seven days by five double periods, or six in the same height when a course is taught later.
     private var miniature: some View {
         Canvas { context, _ in
-            for row in 1...WeekMap.rows {
+            let pitch = 30 / CGFloat(map.rows)
+            for row in 1...map.rows {
                 for day in 1...7 {
                     let taught = map.cells.contains(WeekMap.Cell(day: day, row: row))
-                    let cell = CGRect(x: CGFloat(day - 1) * 6 + 0.5, y: CGFloat(row - 1) * 6 + 0.5, width: 5, height: 4)
+                    let cell = CGRect(x: CGFloat(day - 1) * 6 + 0.5, y: CGFloat(row - 1) * pitch + 0.5,
+                                      width: 5, height: pitch - 2)
                     context.fill(Path(roundedRect: cell, cornerRadius: 1.2), with: .color(color(taught)))
                 }
             }

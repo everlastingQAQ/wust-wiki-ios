@@ -18,6 +18,13 @@ public struct SchoolHTTPRequest: Sendable, CustomStringConvertible {
     public var description: String { "SchoolHTTPRequest(redacted)" }
 
     init(url: URL, form: [String: String]? = nil, cookie: String? = nil, referer: URL? = nil) {
+        self.init(url: url, fields: form.map { values in
+            values.keys.sorted().map { SchoolFormField(name: $0, value: values[$0] ?? "") }
+        }, cookie: cookie, referer: referer)
+    }
+
+    /// The order and repetition of `form` reach the server unchanged.
+    init(url: URL, fields form: [SchoolFormField]?, cookie: String? = nil, referer: URL? = nil) {
         self.url = url
         method = form == nil ? "GET" : "POST"
         var fields = ["Accept": "text/html, application/json", "Cache-Control": "no-store",
@@ -27,9 +34,7 @@ public struct SchoolHTTPRequest: Sendable, CustomStringConvertible {
         if let form {
             fields["Origin"] = "https://" + (url.host ?? "")
             fields["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-            let encoded = form.keys.sorted().map { key in
-                Self.encode(key) + "=" + Self.encode(form[key] ?? "")
-            }.joined(separator: "&")
+            let encoded = form.map { Self.encode($0.name) + "=" + Self.encode($0.value) }.joined(separator: "&")
             body = Data(encoded.utf8)
         } else {
             body = nil

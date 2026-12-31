@@ -121,22 +121,27 @@ extension LocalCourse {
     }
 }
 
-/// The small timetable on a week chip: which of its 7 × 5 cells hold a lesson that week.
+/// The small timetable on a week chip: which of its seven days by five double periods hold a lesson.
+/// A semester with later lessons gets a sixth row, which stands for section 11 and everything after it.
 struct WeekMap: Equatable {
-    static let rows = 5
+    static let regularRows = 5
     /// `day` and `row` count from 1. A row is one pair of sections.
     struct Cell: Hashable { let day, row: Int }
     let cells: Set<Cell>
+    let rows: Int
+    /// This week is taught after section 10.
+    var hasLateLessons: Bool { cells.contains { $0.row > Self.regularRows } }
 
     init(week: Int, courses: [LocalCourse]) {
         var cells: Set<Cell> = []
         for course in courses where course.hasValidSections && course.parsedWeeks?.contains(week) == true {
             for section in course.startSection...course.endSection {
-                let row = (section + 1) / 2
-                if row <= Self.rows { cells.insert(Cell(day: course.day, row: row)) }
+                cells.insert(Cell(day: course.day, row: min((section + 1) / 2, Self.regularRows + 1)))
             }
         }
         self.cells = cells
+        // The same for every week, so the chips keep one scale.
+        rows = min(GridMetrics.rows(for: courses), Self.regularRows + 1)
     }
 }
 

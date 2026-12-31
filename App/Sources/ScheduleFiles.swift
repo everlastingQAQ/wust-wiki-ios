@@ -6,6 +6,8 @@ import WikiCore
 final class ScheduleExportFile: Sendable {
     let url: URL
     let text: String
+    /// What the file contains, for the labels beside it.
+    let bundle: ScheduleExportBundle
 
     init(_ bundle: ScheduleExportBundle) throws {
         guard !bundle.courses.contains(where: { $0.source == .schoolSynced }) else {
@@ -14,6 +16,7 @@ final class ScheduleExportFile: Sendable {
         guard bundle.courses.count <= ScheduleImportEngine.maxLessons else {
             throw ScheduleImportEngine.Failure.tooManyLessons
         }
+        self.bundle = bundle
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(bundle)

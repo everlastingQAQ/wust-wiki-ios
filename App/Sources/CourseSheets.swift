@@ -6,6 +6,8 @@ struct CourseDetailSheet: View {
     let store: AppStore
     let campus: Campus
     let course: LocalCourse
+    /// The week on screen when it was opened.
+    let week: Int?
     @Environment(\.dismiss) private var dismiss
     @State private var editing = false
 
@@ -14,7 +16,7 @@ struct CourseDetailSheet: View {
             CourseEditorSheet(store: store, campus: campus, course: course)
         } else {
             NavigationStack {
-                CourseDetails(store: store, campus: campus, course: course)
+                CourseDetails(store: store, campus: campus, course: course, week: week)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                         if course.source != .schoolSynced {
@@ -27,6 +29,27 @@ struct CourseDetailSheet: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .schoolPrivacyShield()
+            .dismissWhenObsolete(store, showing: [course])
+        }
+    }
+}
+
+private extension View {
+    /// A refresh, another semester or a logout can replace the rows a sheet was opened with. Close it,
+    /// because its facts no longer describe the timetable behind it. An open editor stays: it keeps
+    /// what was typed, and the store refuses to save over a changed row.
+    func dismissWhenObsolete(_ store: AppStore, showing courses: [LocalCourse]) -> some View {
+        modifier(ObsoleteDismissal(obsolete: store.isObsolete(courses)))
+    }
+}
+
+private struct ObsoleteDismissal: ViewModifier {
+    let obsolete: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.onChange(of: obsolete, initial: true) { _, obsolete in
+            if obsolete { dismiss() }
         }
     }
 }
@@ -49,6 +72,7 @@ struct CourseListSheet: View {
     let store: AppStore
     let campus: Campus
     let content: Content
+    let week: Int?
     @Environment(\.dismiss) private var dismiss
     @State private var editing: LocalCourse?
 
@@ -63,7 +87,7 @@ struct CourseListSheet: View {
                         sections(slot)
                     case .pending(let courses):
                         Section {
-                            ForEach(courses) { course in
+                            ForEach(courses, id: \.rowID) { course in
                                 row(course) { PendingCourseText(course: course) }
                             }
                         } footer: {
@@ -81,7 +105,23 @@ struct CourseListSheet: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .schoolPrivacyShield()
+            .dismissWhenObsolete(store, showing: shown)
         }
+    }
+
+    private var shown: [LocalCourse] {
+        switch content {
+        case .slot(let slot): slot.courses
+        case .pending(let courses): courses
+        }
+    }
+
+    private var viewed: ViewedWeek? { week.map { ViewedWeek(number: $0, current: store.teachingWeek.number) } }
+
+    private func line(_ line: LessonLine) -> LessonLine {
+        var line = line
+        line.isExample = store.labelledExamples(store.courses).contains(line.id)
+        return line
     }
 
     private var title: String {
@@ -93,20 +133,20 @@ struct CourseListSheet: View {
     @ViewBuilder private func sections(_ slot: ScheduleSlot) -> some View {
         if !slot.lessons.isEmpty {
             Section {
-                ForEach(slot.lessons.map { LessonLine($0) }) { line in
+                ForEach(slot.lessons.map { line(LessonLine($0)) }) { line in
                     row(line.course) { LessonRow(line: line, details: line.details) }
                 }
             } header: {
-                Text("本周")
+                Text(viewed?.title ?? "本周")
             } footer: {
                 if slot.hasConflict { Text("这些课程的上课时间重叠，请核对周次或到教务系统确认。") }
             }
         }
         if !slot.others.isEmpty {
             Section("其他周") {
-                ForEach(slot.others) { course in
+                ForEach(slot.others, id: \.rowID) { course in
                     let clock = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus))
-                    let line = LessonLine(course: course, clock: clock)
+                    let line = line(LessonLine(course: course, clock: clock))
                     row(course) { LessonRow(line: line, details: line.details) }
                 }
             }
@@ -115,7 +155,7 @@ struct CourseListSheet: View {
 
     private func row(_ course: LocalCourse, @ViewBuilder label: () -> some View) -> some View {
         NavigationLink {
-            CourseDetails(store: store, campus: campus, course: course)
+            CourseDetails(store: store, campus: campus, course: course, week: week)
                 .toolbar {
                     if course.source != .schoolSynced {
                         ToolbarItem(placement: .primaryAction) {
@@ -135,11 +175,12 @@ private struct CourseDetails: View {
     let store: AppStore
     let campus: Campus
     let course: LocalCourse
+    let week: Int?
 
-    /// 本周 or 非本周, once both the week and the course's weeks are known.
-    private var weekNote: String? {
-        guard let week = store.teachingWeek.number, let weeks = course.parsedWeeks else { return nil }
-        return weeks.contains(week) ? "本周" : "非本周"
+    /// Opened without a week, the course is compared with the current one.
+    private var viewed: ViewedWeek? {
+        let current = store.teachingWeek.number
+        return (week ?? current).map { ViewedWeek(number: $0, current: current) }
     }
 
     private var time: String {
@@ -154,7 +195,7 @@ private struct CourseDetails: View {
                 fact("教师", course.teacher.isEmpty ? "待定" : course.teacher)
                 fact("周次", course.weeksRaw.isEmpty ? "待确认" : course.weeksText)
                 fact("学期", termTitle(course.termId))
-                fact("来源", course.sourceTitle)
+                fact("来源", store.isExample(course) ? "虚构示例" : course.sourceTitle)
                 if course.needsConfirmation {
                     Notice(course.source == .schoolSynced ? "请前往教务系统核对原始时间" : "请编辑并确认周次和节次")
                 }
@@ -177,10 +218,10 @@ private struct CourseDetails: View {
                 Text("\(course.dayTitle) · \(course.sectionsText)").font(.body).foregroundStyle(Palette.ink2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let weekNote {
-                Text(weekNote)
+            if let viewed, let note = viewed.note(course) {
+                Text(note)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(weekNote == "本周" ? Palette.tint : Palette.ink2)
+                    .foregroundStyle(viewed.isTaught(course) == true ? Palette.tint : Palette.ink2)
             }
         }
         .textCase(nil)
@@ -204,7 +245,6 @@ private struct CourseDetails: View {
 
 struct CourseEditorSheet: View {
     let store: AppStore
-    let campus: Campus
     let course: LocalCourse?
     @State private var draft: Draft
     @State private var action = LocalAction()
@@ -215,8 +255,13 @@ struct CourseEditorSheet: View {
     private struct Draft {
         var name, teacher, location, weeks, color, note: String
         var day, start, end: Int
+        /// Fixed when the form opens. A sync that changes the displayed semester never moves the course.
+        let term: String
+        let campus: Campus
 
-        init(_ course: LocalCourse?, day: Int, start: Int) {
+        init(_ course: LocalCourse?, term: String, campus: Campus, day: Int, start: Int) {
+            self.term = course?.termId ?? term
+            self.campus = course?.campus ?? campus
             name = course?.name ?? ""
             teacher = course?.teacher ?? ""
             location = course?.location ?? ""
@@ -232,15 +277,15 @@ struct CourseEditorSheet: View {
     /// `day` and `start` fill in the place that was touched in the timetable.
     init(store: AppStore, campus: Campus, course: LocalCourse? = nil, day: Int? = nil, start: Int = 1) {
         self.store = store
-        self.campus = campus
         self.course = course
-        _draft = State(initialValue: Draft(course, day: day ?? CampusCalendar.weekday(store.now), start: start))
+        _draft = State(initialValue: Draft(course, term: store.termId, campus: campus,
+                                           day: day ?? CampusCalendar.weekday(store.now), start: start))
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(termTitle(store.termId)) {
+                Section(termTitle(draft.term)) {
                     TextField("课程名称", text: $draft.name)
                         .accessibilityIdentifier("course.name")
                     TextField("教师", text: $draft.teacher)
@@ -375,9 +420,9 @@ struct CourseEditorSheet: View {
                                       day: draft.day, startSection: draft.start, endSection: draft.end,
                                       weeksRaw: weeks, parsedWeeks: ScheduleParser.teachingWeeks(weeks),
                                       sectionsRaw: draft.start == 0 ? (course?.sectionsRaw ?? "") : "",
-                                      campus: campus, termId: store.termId, colorToken: draft.color,
+                                      campus: draft.campus, termId: draft.term, colorToken: draft.color,
                                       note: draft.note, source: course?.source ?? .manual)
-            try await store.saveCourse(row)
+            try await store.saveCourse(row, replacing: course)
             dismiss()
         }
     }

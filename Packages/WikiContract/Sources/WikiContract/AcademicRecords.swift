@@ -29,6 +29,10 @@ public struct LocalCourse: Codable, Sendable, Identifiable, Equatable {
 
     public var needsConfirmation: Bool { parsedWeeks == nil || !hasValidSections }
 
+    /// Files choose their own UUIDs, and school rows derive theirs. Views that merge both
+    /// must tell rows apart by origin as well.
+    public var rowID: String { "\(source.rawValue).\(id.uuidString)" }
+
     public enum ValidationError: Error { case invalidCourse }
 
     /// Preserve unreadable times as raw text. Zero is a sentinel, never a schedulable section.

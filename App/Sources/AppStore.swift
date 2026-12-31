@@ -10,6 +10,27 @@ extension CampusID {
     var title: String { self == .huangjiahu ? "黄家湖" : "青山" }
 }
 
+/// Why the selected semester shows no lesson, and what the visible rows leave out.
+struct ScheduleStatus: Equatable {
+    enum Absence: Equatable {
+        case neverSynced
+        /// The school answered and has nothing for this semester.
+        case confirmedEmpty
+        /// The saved school timetable belongs to another semester.
+        case otherTerm(String)
+        case unreadable
+    }
+
+    let termId: String
+    /// Nil whenever at least one course is available.
+    let absence: Absence?
+    let localUnreadable: Bool
+    let pending: [LocalCourse]
+    let notes: [String]
+    let savedTerm: String?
+    let syncedAt: Date?
+}
+
 @MainActor
 @Observable
 final class AppStore {
@@ -28,6 +49,7 @@ final class AppStore {
     private(set) var localReady = false
     private(set) var saving = false
     private(set) var undoImportedIDs: Set<UUID> = []
+    @ObservationIgnored private var importBasis: ImportBasis?
     let isUITest: Bool
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
@@ -80,16 +102,65 @@ final class AppStore {
     var termId: String { school.selectedTerm ?? local.terms.activeTermId }
     var termIDs: [String] {
         let choices = (terms?.terms.map(\.id) ?? []) + [termId] + local.courses.rows.map(\.termId)
-        return Set(choices + school.terms.map(\.id)).sorted()
+        return Set(choices + school.terms.map(\.id) + school.choices).sorted()
     }
     var manualCourses: [LocalCourse] { local.courses.rows.filter { $0.termId == termId } }
     var courses: [LocalCourse] {
-        guard let synced = school.timetable, synced.termId == termId else { return manualCourses }
-        return manualCourses + synced.courses
+        manualCourses + schoolCourses
     }
     var grades: [LocalGradeEntry] { local.grades }
     var gradeSummary: GPACalculator.Summary { GPACalculator.summarize(grades) }
-    var hasExamples: Bool { courses.contains { local.courses.exampleIDs.contains($0.id) } }
+    /// A school row can carry the same UUID as an example without being one.
+    func isExample(_ course: LocalCourse) -> Bool {
+        course.source != .schoolSynced && local.courses.exampleIDs.contains(course.id)
+    }
+    var hasExamples: Bool { manualCourses.contains(where: isExample) }
+
+    /// The fictional rows to label one by one. While every row is fictional, the notice below the
+    /// timetable already says so.
+    func labelledExamples(_ rows: [LocalCourse]) -> Set<String> {
+        let examples = rows.filter(isExample)
+        return examples.count == rows.count ? [] : Set(examples.map(\.rowID))
+    }
+
+    /// Whether rows opened earlier are no longer part of the displayed timetable.
+    func isObsolete(_ rows: [LocalCourse]) -> Bool {
+        let current = courses
+        return !rows.allSatisfy(current.contains)
+    }
+
+    /// Only problems with the login or the timetable. Grades report theirs on their own page.
+    var scheduleNotice: String? {
+        if school.restorePending, school.state == .signedOut, !courses.isEmpty {
+            return "暂时无法读取已保存的教务数据，请解锁设备后重试。"
+        }
+        guard school.state != .signedOut else { return nil }
+        return school.sessionMessage ?? school.scheduleMessage
+    }
+
+    /// One reading of the timetable for 首页 and 课表. It says why there is nothing to show, and
+    /// what is left out, instead of calling every empty list “not synced”.
+    var scheduleStatus: ScheduleStatus {
+        let rows = courses
+        let synced = school.timetable
+        let unreadable = local.problems[.courses] != nil || local.problems[.terms] != nil
+        let absence: ScheduleStatus.Absence? = if !rows.isEmpty {
+            nil
+        } else if let synced, synced.termId != termId, !synced.courses.isEmpty {
+            .otherTerm(synced.termId)
+        } else if let synced, synced.termId == termId {
+            .confirmedEmpty
+        } else if unreadable || school.restorePending {
+            .unreadable
+        } else {
+            .neverSynced
+        }
+        return ScheduleStatus(termId: termId, absence: absence, localUnreadable: unreadable,
+                              pending: rows.filter(\.needsConfirmation),
+                              notes: synced?.termId == termId ? synced?.notes ?? [] : [],
+                              savedTerm: synced.flatMap { $0.termId != termId && !$0.courses.isEmpty ? $0.termId : nil },
+                              syncedAt: synced?.termId == termId ? school.lastSync : nil)
+    }
     var teachingWeek: TeachingWeek {
         TeachingWeekCalculator.calculate(now: now, document: terms, termId: termId,
                                          overrides: local.terms.overrides, syncedTerms: school.terms.map(\.definition))
@@ -102,6 +173,12 @@ final class AppStore {
         TodayAgendaEngine.agenda(now: time ?? now, document: terms, termId: termId,
                                  overrides: local.terms.overrides, syncedTerms: school.terms.map(\.definition),
                                  courses: courses, campusTimes: times(campus))
+    }
+
+    /// “重试读取” covers the local files and the school's saved records alike.
+    func retryStorage() async {
+        await loadLocalData()
+        if school.restorePending { await restoreSchool() }
     }
 
     func loadLocalData() async {
@@ -154,8 +231,15 @@ final class AppStore {
         }
     }
 
-    func saveCourse(_ course: LocalCourse) async throws {
+    /// `original` is the row an editor started from. If it has changed or gone since then, the
+    /// edit no longer describes it.
+    func saveCourse(_ course: LocalCourse, replacing original: LocalCourse? = nil) async throws {
         guard course.source != .schoolSynced else { throw LocalPersistence.Problem.unavailable }
+        if let original {
+            guard original.id == course.id, local.courses.rows.contains(original) else {
+                throw LocalPersistence.Problem.staleCourse
+            }
+        }
         try await commit(.courses, .saveCourse) { records in
             if let index = records.courses.rows.firstIndex(where: { $0.id == course.id }) {
                 records.courses.rows[index] = course
@@ -185,7 +269,7 @@ final class AppStore {
     }
 
     func removeExampleSchedule() async throws {
-        let ids = Set(courses.map(\.id)).intersection(local.courses.exampleIDs)
+        let ids = Set(manualCourses.map(\.id)).intersection(local.courses.exampleIDs)
         try await commit(.courses, .saveCourse) { records in
             records.courses.rows.removeAll { ids.contains($0.id) }
             records.courses.exampleIDs.subtract(ids)
@@ -193,16 +277,36 @@ final class AppStore {
     }
 
     func importPreview(_ data: Data, campus: Campus) async throws -> ScheduleImportPreview {
-        let existing = local.courses.rows
         let term = termId
-        return try await Task.detached(priority: .userInitiated) {
-            try ScheduleImportEngine.preview(data: data, existing: existing, targetTerm: term, campus: campus)
+        let basis = ImportBasis(rows: local.courses.rows, school: schoolCourses)
+        let preview = try await Task.detached(priority: .userInitiated) {
+            try ScheduleImportEngine.preview(data: data, existing: basis.rows, school: basis.school,
+                                             targetTerm: term, campus: campus)
         }.value
+        importBasis = basis
+        return preview
+    }
+
+    /// The rows a preview counted its duplicates and conflicts against.
+    private struct ImportBasis: Equatable, Sendable {
+        let rows, school: [LocalCourse]
+    }
+
+    private var schoolCourses: [LocalCourse] {
+        guard let synced = school.timetable, synced.termId == termId else { return [] }
+        return synced.courses
+    }
+
+    /// A sync, an edit or another semester since the preview makes its counts wrong.
+    func isCurrent(_ preview: ScheduleImportPreview) -> Bool {
+        preview.targetTerm == termId && importBasis == ImportBasis(rows: local.courses.rows, school: schoolCourses)
     }
 
     func applyImport(_ preview: ScheduleImportPreview) async throws {
         let ids = Set(preview.courses.map(\.id))
-        guard preview.targetTerm == termId, !ids.isEmpty, ids.isDisjoint(with: local.courses.rows.map(\.id)) else {
+        guard !ids.isEmpty, ids.isDisjoint(with: local.courses.rows.map(\.id)),
+              preview.courses.allSatisfy({ $0.source != .schoolSynced }),
+              isCurrent(preview) else {
             throw LocalPersistence.Problem.stalePreview
         }
         try await commit(.courses, .importSchedule) { $0.courses.rows.append(contentsOf: preview.courses) }
@@ -265,16 +369,19 @@ final class AppStore {
         await refreshSaved()
     }
 
+    nonisolated static let testRequestID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+
     func log(_ action: DiagnosticsEntry.Action, _ outcome: DiagnosticsEntry.Outcome = .success,
-             since start: Date? = nil, schoolLogin: DiagnosticsEntry.SchoolLogin? = nil) async {
+             since start: Date? = nil, attempt: SyncAttempt? = nil,
+             schoolLogin: DiagnosticsEntry.SchoolLogin? = nil, schoolSync: DiagnosticsEntry.SchoolSync? = nil) async {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let commit = Bundle.main.object(forInfoDictionaryKey: "WikiCommit") as? String ?? ""
-        let elapsed = start.map { Int(-$0.timeIntervalSinceNow * 1000) } ?? 0
+        let elapsed = (start ?? attempt?.start).map { Int(-$0.timeIntervalSinceNow * 1000) } ?? 0
         let entry = DiagnosticsEntry(timestamp: isUITest ? now : Date(), appVersion: version, commitShort: commit,
             channel: channel, osVersion: "\(os.majorVersion).\(os.minorVersion)",
             action: action, outcome: outcome, durationMs: isUITest ? 0 : elapsed,
-            requestId: isUITest ? UUID(uuidString: "00000000-0000-4000-8000-000000000001")! : UUID(),
-            schoolLogin: schoolLogin)
+            requestId: attempt?.id ?? (isUITest ? Self.testRequestID : UUID()),
+            schoolLogin: schoolLogin, schoolSync: schoolSync)
         await diagnostics.append(entry)
     }
 

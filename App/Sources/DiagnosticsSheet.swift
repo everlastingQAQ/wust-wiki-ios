@@ -31,7 +31,7 @@ struct DiagnosticsSheet: View {
                             .accessibilityIdentifier("diagnostics.report")
                     }
                 } footer: {
-                    Text("仅显示最近 200 条本地记录。教务登录记录包含步骤代码、主机数和允许的 Cookie 名称，不含 Cookie 值。分享前请先检查内容。")
+                    Text("仅显示最近 200 条本地记录。教务登录记录包含步骤代码、主机数和允许的 Cookie 名称，不含 Cookie 值。教务同步记录包含随机编号、步骤、原因代码和有无标记，不含学期、课程数、成绩和网页内容。分享前请先检查内容。")
                 }
                 Section {
                     Button {
