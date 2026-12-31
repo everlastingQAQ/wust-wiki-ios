@@ -27,7 +27,7 @@ extension View {
             .alert("操作未完成", isPresented: $state.failed) {
                 Button("好", role: .cancel) {}
             } message: {
-                Text("本机数据没有更改。请检查存储空间，或在“我的”中查看本机数据状态后重试。")
+                Text("本机数据没有更改。请检查存储空间，或在“个人”中查看本机数据状态后重试。")
             }
     }
 }
@@ -84,17 +84,23 @@ extension LocalCourse {
     }
 }
 
+// MARK: - Sheets
+
 enum ScheduleRoute: Identifiable {
-    case terms, create, detail(LocalCourse), edit(LocalCourse), importSchedule, exportSchedule
+    case terms, create, detail(LocalCourse), slot(ScheduleSlot), pending([LocalCourse]), edit(LocalCourse)
+    case importSchedule, exportSchedule, login
 
     var id: String {
         switch self {
         case .terms: "terms"
         case .create: "create"
         case .detail(let course): "detail.\(course.id)"
+        case .slot(let slot): "slot.\(slot.id)"
+        case .pending: "pending"
         case .edit(let course): "edit.\(course.id)"
         case .importSchedule: "import"
         case .exportSchedule: "export"
+        case .login: "login"
         }
     }
 }
@@ -110,12 +116,18 @@ extension View {
                 CourseEditorSheet(store: store, campus: campus)
             case .detail(let course):
                 CourseDetailSheet(store: store, campus: campus, course: course)
+            case .slot(let slot):
+                CourseListSheet(store: store, campus: campus, content: .slot(slot))
+            case .pending(let courses):
+                CourseListSheet(store: store, campus: campus, content: .pending(courses))
             case .edit(let course):
                 CourseEditorSheet(store: store, campus: campus, course: course)
             case .importSchedule:
                 ScheduleImportExportSheet(store: store, campus: campus, mode: .importSchedule)
             case .exportSchedule:
                 ScheduleImportExportSheet(store: store, campus: campus, mode: .exportSchedule)
+            case .login:
+                SchoolLoginSheet(store: store, campus: campus)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -126,30 +138,193 @@ extension View {
     }
 }
 
+/// Every sync button behaves the same. Signed out, it opens the login sheet, which syncs the
+/// timetable as soon as the school accepts the login.
+@MainActor
+func syncSchedule(_ store: AppStore, campus: Campus, route: Binding<ScheduleRoute?>) {
+    if store.school.scope == nil {
+        route.wrappedValue = .login
+    } else {
+        Task { await store.refreshSchoolTimetable(termId: store.termId, campus: campus) }
+    }
+}
+
 private struct UndoImportBanner: View {
     let store: AppStore
     @State private var action = LocalAction()
+    @Environment(\.pageMargin) private var margin
 
     var body: some View {
-        HStack {
+        HStack(spacing: 0) {
             Button {
                 action.perform { try await store.undoImport() }
             } label: {
                 Label("撤销本次导入", systemImage: "arrow.uturn.backward")
-                    .font(.body.weight(.semibold))
-                    .frame(minHeight: 44)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: Metrics.target, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .accessibilityIdentifier("schedule.undo")
-            Spacer()
             Button { store.dismissUndo() } label: {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
-            }.accessibilityLabel("关闭撤销提示")
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: Metrics.target, height: Metrics.target)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("关闭撤销提示")
         }
-        .padding(.horizontal)
-        .background(.bar)
+        .chromeText()
+        .padding(.leading, 16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, margin)
+        .padding(.bottom, 8)
         .localAction(action)
     }
 }
+
+// MARK: - Lessons
+
+/// What one timetable line needs, for a dated lesson or for a course shown without a week.
+struct LessonLine: Identifiable {
+    let course: LocalCourse
+    var clock: String?
+    var status = ScheduledLesson.Status.untimed
+    var clashing = 1
+    var id: UUID { course.id }
+
+    init(course: LocalCourse, clock: String?) {
+        self.course = course
+        self.clock = clock
+    }
+
+    init(_ lesson: ScheduledLesson) {
+        course = lesson.course
+        clock = lesson.clockRange
+        status = lesson.status
+        clashing = lesson.columnCount
+    }
+}
+
+/// One line of the timetable: clock, course colour, then what and where. The lesson in progress or
+/// up next grows in place, so the day is never listed twice.
+struct LessonRow: View {
+    let line: LessonLine
+    var highlighted = false
+    var showWeeks = false
+    @Environment(\.dynamicTypeSize) private var size
+    @ScaledMetric(relativeTo: .subheadline) private var clockWidth: CGFloat = 46
+
+    private var course: LocalCourse { line.course }
+    private var finished: Bool { line.status == .finished }
+
+    private var progress: String? {
+        guard highlighted else { return nil }
+        switch line.status {
+        case .inProgress(let minutes): return "正在上课 · 还剩 \(durationText(minutes: minutes))"
+        case .upcoming(let minutes): return "下一节课 · \(durationText(minutes: minutes))后"
+        case .finished, .untimed: return nil
+        }
+    }
+
+    private var facts: [String] {
+        let sections = line.clock == nil && !size.isAccessibilitySize ? "" : course.sectionsText
+        return [course.location, course.teacher, sections].filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        Group {
+            if size.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let clock = line.clock {
+                        Text(clock).font(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                    details
+                }
+                .courseMark(course.color)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    clock.frame(width: clockWidth, alignment: .leading)
+                    details.courseMark(course.color)
+                }
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var clock: some View {
+        let ends = line.clock?.split(separator: "–").map(String.init) ?? []
+        let sections = course.startSection == course.endSection
+            ? "\(course.startSection)" : "\(course.startSection)–\(course.endSection)"
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(ends.count == 2 ? ends[0] : sections)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(finished ? Color.secondary : Color.primary)
+            Text(ends.count == 2 ? ends[1] : "节")
+                .font(.footnote)
+                .foregroundStyle(Color.secondary)
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let progress {
+                Text(progress)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color.accentColor)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(course.name)
+                    .font(highlighted ? .title3.weight(.semibold) : .body.weight(.medium))
+                    .foregroundStyle(finished ? Color.secondary : Color.primary)
+                if course.source == .schoolSynced { SchoolCourseMark() }
+                if finished {
+                    Spacer(minLength: 8)
+                    Text("已结束").font(.footnote).foregroundStyle(Color.secondary)
+                }
+            }
+            if size.isAccessibilitySize {
+                ForEach(facts, id: \.self) { fact in secondary(fact) }
+            } else if !facts.isEmpty {
+                secondary(facts.joined(separator: " · "))
+            }
+            if showWeeks, !course.weeksRaw.isEmpty {
+                Text(course.weeksRaw).font(.footnote).foregroundStyle(Color.secondary)
+            }
+            if line.clashing > 1 {
+                Notice("时间冲突 · \(line.clashing) 门", font: .footnote.weight(.medium))
+            }
+        }
+    }
+
+    private func secondary(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(Color.secondary)
+    }
+}
+
+private extension View {
+    /// The bar takes the height of the text beside it.
+    func courseMark(_ color: Color) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) { Capsule().fill(color).frame(width: 4) }
+    }
+}
+
+struct SchoolCourseMark: View {
+    var body: some View {
+        Image(systemName: "building.columns")
+            .font(.caption2)
+            .foregroundStyle(Color.secondary)
+            .accessibilityLabel("教务同步")
+    }
+}
+
+// MARK: - Cards shared by 首页 and 课表
 
 struct TermNotice: View {
     let week: TeachingWeek
@@ -157,19 +332,22 @@ struct TermNotice: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                Image(systemName: "calendar.badge.exclamationmark").foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Metrics.badgeGap) {
+                IconBadge(symbol: "calendar.badge.exclamationmark", tint: .orange)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(week == .beforeTerm ? "学期尚未开始" : "当前教学周待确认")
-                        .font(.headline).foregroundStyle(.primary)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.primary)
                     Text(week == .outOfRange ? "日期超出学期范围，点此设置本周" : "点此设置本周")
-                        .font(.subheadline).foregroundStyle(.tint)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.accentColor)
                 }
+                .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                RowChevron()
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            .cardRow()
+            .card()
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("schedule.confirmWeek")
@@ -181,31 +359,41 @@ struct EmptySchedule: View {
     let campus: Campus
     @Binding var route: ScheduleRoute?
     @State private var action = LocalAction()
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        let pair = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
         VStack(alignment: .leading, spacing: 14) {
-            Text("本学期还没有课程").font(.title3.bold())
-            Text("手动添加课程，或从 JSON 文件导入。课表只保存在本机。")
-                .foregroundStyle(.secondary)
-            Button { route = .create } label: {
-                Label("新建课程", systemImage: "plus")
-                    .frame(maxWidth: .infinity, minHeight: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("本学期还没有课程").font(.headline)
+                Text("登录教务系统即可同步，也可以手动新建或从 JSON 文件导入。课表只保存在本机。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
+            }
+            Button { syncSchedule(store, campus: campus, route: $route) } label: {
+                Text("同步教务课表").wideButtonLabel()
             }
             .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("schedule.empty.add")
-            Button { route = .importSchedule } label: {
-                Label("导入课表", systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity, minHeight: 32)
+            .disabled(store.school.busy)
+            .accessibilityIdentifier("schedule.empty.sync")
+            pair {
+                Button { route = .create } label: { Text("新建课程").wideButtonLabel() }
+                    .accessibilityIdentifier("schedule.empty.add")
+                Button { route = .importSchedule } label: { Text("导入课表").wideButtonLabel() }
             }
             .buttonStyle(.bordered)
-            Button("加载示例课表") {
+            Button {
                 action.perform { try await store.loadExampleSchedule(campus: campus) }
+            } label: {
+                Text("加载示例课表").font(.subheadline).wideButtonLabel()
             }
             .buttonStyle(.borderless)
-            .frame(maxWidth: .infinity, minHeight: 44)
             .accessibilityIdentifier("schedule.examples")
         }
-        .padding(.vertical, 6)
+        .cardRow(vertical: 18)
+        .card()
         .localAction(action)
     }
 }
@@ -213,105 +401,75 @@ struct EmptySchedule: View {
 struct ExampleScheduleNotice: View {
     let store: AppStore
     @State private var action = LocalAction()
+    @Environment(\.pageMargin) private var margin
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("示例课程均为虚构，编辑后可保留。").font(.footnote).foregroundStyle(.secondary)
-            Button("移除示例课表") {
+        HStack(spacing: 8) {
+            Text("以上为虚构的示例课程")
+                .foregroundStyle(Color.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
                 action.perform { try await store.removeExampleSchedule() }
+            } label: {
+                Text("移除示例").frame(minHeight: Metrics.target).contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .frame(minHeight: 44)
             .accessibilityIdentifier("schedule.removeExamples")
         }
+        .font(.footnote)
+        .padding(.horizontal, margin)
         .localAction(action)
     }
 }
 
-struct CourseRow: View {
+struct PendingCourseText: View {
     let course: LocalCourse
-    var lesson: ScheduledLesson?
-    var showWeeks = false
-    @Environment(\.dynamicTypeSize) private var size
+    static let advice = "手动课程可补全时间，教务课程请到学校系统核对后重新同步。"
 
     var body: some View {
-        let layout = size.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        layout {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(course.sectionsText).font(.subheadline.weight(.semibold))
-                if let time = lesson?.clockRange {
-                    Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                }
-            }
-            .frame(minWidth: size.isAccessibilitySize ? nil : 92, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Circle().fill(course.color).frame(width: 9, height: 9).accessibilityHidden(true)
-                    Text(course.name).font(.headline)
-                }
-                if course.source == .schoolSynced { SchoolCourseBadge() }
-                if !course.location.isEmpty || !course.teacher.isEmpty {
-                    Text([course.location, course.teacher].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let lesson, lesson.hasConflict {
-                    Label("时间冲突 · \(lesson.columnCount) 门", systemImage: "exclamationmark.triangle")
-                        .font(.footnote.weight(.medium))
-                }
-                if showWeeks { Text(course.weeksRaw).font(.footnote).foregroundStyle(.secondary) }
-                if lesson?.status == .finished {
-                    Text("已结束").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(course.name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+            Text([course.dayTitle, course.sectionsText, course.weeksRaw.isEmpty ? "周次待确认" : course.weeksRaw]
+                .joined(separator: " · "))
+                .font(.subheadline)
+                .foregroundStyle(Color.secondary)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct PendingCourses: View {
     let courses: [LocalCourse]
     @Binding var route: ScheduleRoute?
+    @Environment(\.pageMargin) private var margin
 
     var body: some View {
         if !courses.isEmpty {
-            Section {
-                ForEach(courses) { course in
+            VStack(alignment: .leading, spacing: 0) {
+                SectionTitle("时间待确认")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("schedule.pending")
+                CardRows(courses) { course in
                     Button { route = course.source == .schoolSynced ? .detail(course) : .edit(course) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(course.name).font(.headline)
-                            Text([course.dayTitle, course.sectionsText, course.weeksRaw.isEmpty ? "周次待确认" : course.weeksRaw]
-                                .joined(separator: " · "))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Text(course.source == .schoolSynced ? "教务同步 · 查看原始时间" : "编辑时间")
-                                .font(.footnote).foregroundStyle(.tint)
+                        HStack(spacing: Metrics.badgeGap) {
+                            PendingCourseText(course: course)
+                            Text(course.source == .schoolSynced ? "查看" : "补全")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.accentColor)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .cardRow()
                     }
                     .buttonStyle(.plain)
                 }
-            } header: {
-                Text("时间待确认课程").accessibilityIdentifier("schedule.pending")
-            } footer: {
-                Text("手动课程可补全时间，教务课程请到学校系统核对后重新同步。")
+                .card()
+                Text(PendingCourseText.advice)
+                    .font(.footnote)
+                    .foregroundStyle(Color.secondary)
+                    .padding(.horizontal, margin)
+                    .padding(.top, 8)
             }
         }
-    }
-}
-
-struct SchoolCourseBadge: View {
-    var body: some View {
-        Label("教务同步", systemImage: "building.columns")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.tint)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Color.accentColor.opacity(0.10), in: Capsule())
     }
 }

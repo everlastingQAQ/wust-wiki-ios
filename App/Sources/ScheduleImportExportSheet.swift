@@ -25,8 +25,7 @@ struct ScheduleImportExportSheet: View {
             Form {
                 if let message {
                     Section {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .accessibilityIdentifier("transfer.error")
+                        Notice(message).accessibilityIdentifier("transfer.error")
                     }
                 }
                 if busy {
@@ -64,10 +63,8 @@ struct ScheduleImportExportSheet: View {
 
     @ViewBuilder private var importOptions: some View {
         Section {
-            Button { selectingFile = true } label: {
-                Label("选择 JSON 文件", systemImage: "doc")
-            }
-            .accessibilityIdentifier("transfer.file")
+            Button("选择 JSON 文件") { selectingFile = true }
+                .accessibilityIdentifier("transfer.file")
         } footer: {
             Text("支持原生 v1 课表和武科大网页课表快照。最多 2,000 门、2,000,000 字节。请勿粘贴账号、密码或登录凭据。")
         }
@@ -94,9 +91,9 @@ struct ScheduleImportExportSheet: View {
     @ViewBuilder private func previewSections(_ result: ScheduleImportPreview) -> some View {
         Section {
             if let source = result.sourceTerm, source != result.targetTerm {
-                LabeledContent("原学期", value: source)
+                LabeledContent("原学期", value: termTitle(source))
             }
-            LabeledContent("导入学期", value: result.targetTerm)
+            LabeledContent("导入学期", value: termTitle(result.targetTerm))
             LabeledContent("新增课程", value: String(result.newCount))
             LabeledContent("跳过重复", value: String(result.duplicateCount))
             LabeledContent("时间冲突", value: String(result.conflictCount))
@@ -118,17 +115,16 @@ struct ScheduleImportExportSheet: View {
         if !result.courses.isEmpty {
             Section("新增课程") {
                 ForEach(result.courses) { course in
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(course.name).font(.headline)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(course.name).font(.body.weight(.medium))
                         Text([course.dayTitle, course.sectionsText, course.weeksRaw]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
                         if course.needsConfirmation {
-                            Label("时间待确认", systemImage: "calendar.badge.questionmark").font(.footnote)
+                            Notice("时间待确认", symbol: "calendar.badge.exclamationmark", font: .footnote)
                         }
-                        if result.conflictingIDs.contains(course.id) {
-                            Label("时间冲突", systemImage: "exclamationmark.triangle").font(.footnote)
-                        }
+                        if result.conflictingIDs.contains(course.id) { Notice("时间冲突", font: .footnote) }
                     }
                 }
             }
@@ -137,10 +133,13 @@ struct ScheduleImportExportSheet: View {
 
     @ViewBuilder private var exportOptions: some View {
         Section {
-            LabeledContent("学期", value: store.termId)
+            LabeledContent("学期", value: termTitle(store.termId))
             LabeledContent("校区", value: campus.title)
             LabeledContent("手动与导入课程", value: "\(store.manualCourses.count) 门")
-            Text("不包含教务同步课程。").font(.footnote).foregroundStyle(.secondary)
+        } footer: {
+            Text("不包含教务同步课程。")
+        }
+        Section {
             if let export {
                 ShareLink(item: export.url) {
                     Label("分享 JSON 文件", systemImage: "square.and.arrow.up")

@@ -50,7 +50,7 @@ struct FoodDirectoryView: View {
                             FoodDirectoryView(store: store, catalog: catalog, page: .stalls(canteen))
                         } label: {
                             DirectoryRow(title: canteen.name, subtitle: canteen.location ?? canteen.description ?? "",
-                                         symbol: "fork.knife", tint: .orange)
+                                         symbol: "fork.knife", tint: CampusCategory.life.tint)
                         }
                     }
                 } header: {
@@ -95,6 +95,7 @@ struct FoodDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: retry) { await load() }
@@ -111,11 +112,11 @@ struct FoodDirectoryView: View {
             }
         }
         Section("其他方式") {
-            if let guide = catalog.guides.guides.first(where: { $0.route == "/life/delivery" }) {
+            if let guide = catalog.guide("/life/delivery") {
                 NavigationLink {
                     GuideReaderView(guide: guide)
                 } label: {
-                    DirectoryRow(title: guide.title, subtitle: "可离线", symbol: "book")
+                    DirectoryRow(title: guide.title, subtitle: "可离线")
                 }
                 .accessibilityIdentifier("food.offlineGuide")
             }
@@ -169,14 +170,18 @@ private struct DishDetails: View {
         Section {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityLabel(Text(dish.name))
             }
-            Text(dish.name).font(.title2.bold())
-            if let price = dish.priceLabel { Text(price).font(.headline).foregroundStyle(.tint) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(dish.name).font(.title3.bold())
+                if let price = dish.priceLabel {
+                    Text(price).font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
+                }
+            }
             if let text = dish.description { Text(text) }
             if let tags = dish.tags, !tags.isEmpty {
-                Text(tags.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
+                Text(tags.joined(separator: " · ")).font(.footnote).foregroundStyle(Color.secondary)
             }
             if let stall = dish.stallName { DirectoryField(label: "档口", text: stall) }
             if let location = dish.locationText { DirectoryField(label: "位置", text: location) }

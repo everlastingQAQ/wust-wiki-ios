@@ -22,9 +22,11 @@ struct DiagnosticsSheet: View {
                     }
                     .accessibilityIdentifier("diagnostics.filter")
                     if report.isEmpty {
-                        Text("暂无记录").accessibilityIdentifier("diagnostics.empty")
+                        Text("暂无记录").foregroundStyle(Color.secondary)
+                            .accessibilityIdentifier("diagnostics.empty")
                     } else {
-                        Text(report).font(.footnote.monospaced())
+                        Text(report).font(.caption.monospaced())
+                            .lineSpacing(3)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("diagnostics.report")
                     }
@@ -32,20 +34,27 @@ struct DiagnosticsSheet: View {
                     Text("仅显示最近 200 条本地记录。分享前请先检查内容。")
                 }
                 Section {
-                    Button(copied ? "已复制" : "复制诊断文本") {
+                    Button {
                         UIPasteboard.general.string = report
                         copied = true
-                    }.accessibilityIdentifier("diagnostics.copy")
+                    } label: {
+                        Label(copied ? "已复制" : "复制诊断文本", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .accessibilityIdentifier("diagnostics.copy")
                     ShareLink("分享诊断文本", item: report)
                         .accessibilityIdentifier("diagnostics.share")
-                }.disabled(report.isEmpty)
-                Button("清空全部记录", role: .destructive) {
-                    Task {
-                        await store.diagnostics.clear()
-                        report = ""
-                        copied = false
+                }
+                .disabled(report.isEmpty)
+                Section {
+                    Button("清空全部记录", role: .destructive) {
+                        Task {
+                            await store.diagnostics.clear()
+                            report = ""
+                            copied = false
+                        }
                     }
-                }.accessibilityIdentifier("diagnostics.clear")
+                    .accessibilityIdentifier("diagnostics.clear")
+                }
             }
             .task(id: filter) {
                 let text = await store.diagnostics.report(outcome: filter)
@@ -56,7 +65,9 @@ struct DiagnosticsSheet: View {
             .navigationTitle("帮助与诊断")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("完成") { dismiss() }.accessibilityIdentifier("diagnostics.done")
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("diagnostics.done")
+                }
             }
         }
     }

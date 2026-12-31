@@ -42,7 +42,7 @@ struct CurriculaDirectoryView: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("curricula.college")
                 if !results.collections.isEmpty {
-                    DisclosureGroup("全校合编方案 · \(results.collections.count) 份", isExpanded: $showCollections) {
+                    DisclosureGroup(isExpanded: $showCollections) {
                         ForEach(results.collections, id: \.url) { collection in
                             NavigationLink {
                                 CurriculumDetailView(store: store, catalog: catalog, source: .collection(collection))
@@ -50,7 +50,11 @@ struct CurriculaDirectoryView: View {
                                 DirectoryRow(title: collection.title, subtitle: "\(collection.schemes.count) 项方案")
                             }
                         }
+                    } label: {
+                        Text("全校合编方案 · \(results.collections.count) 份").foregroundStyle(Color.primary)
                     }
+                    // Matches the chevrons of navigation rows.
+                    .tint(Color(uiColor: .tertiaryLabel))
                 }
             } footer: {
                 Text("目录核对日期 \(catalog.native.curricula.checked)。历史方案仅供参考，请以学院现行要求为准。")
@@ -61,12 +65,9 @@ struct CurriculaDirectoryView: View {
                         NavigationLink {
                             CurriculumDetailView(store: store, catalog: catalog, source: .record(record))
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                DirectoryRow(title: record.program, subtitle: "\(record.level) · \(record.college)")
-                                if record.documents.isEmpty {
-                                    DirectoryBadge(title: "暂无附件", tint: .secondary)
-                                }
-                            }
+                            DirectoryRow(title: record.program,
+                                         subtitle: "\(record.level) · \(record.college)" +
+                                           (record.documents.isEmpty ? " · 暂无附件" : ""))
                         }
                         .accessibilityIdentifier("curriculum.\(record.id)")
                     }
@@ -76,6 +77,7 @@ struct CurriculaDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .navigationTitle("培养方案")
         .directorySearch($query, prompt: "搜索专业、学院或版本")
         .onChange(of: query) { _, newValue in showCollections = !newValue.isEmpty }
@@ -133,14 +135,14 @@ struct CurriculumDetailView: View {
                 DirectoryField(label: "版本", text: doc.version)
                 DirectoryField(label: "资料来源", text: doc.provenance)
                 if !doc.note.isEmpty && doc.note != record.note {
-                    Text(doc.note).font(.subheadline).foregroundStyle(.secondary)
+                    Text(doc.note).font(.subheadline).foregroundStyle(Color.secondary)
                 }
                 if doc.format == "网页" {
                     WebsiteLink(title: "在网页查看", address: doc.url)
                 } else if let spec = try? CurriculumDownloadSpec(document: doc, manifest: catalog.manifest) {
                     attachment(spec, title: doc.title, page: doc.page)
                 } else {
-                    Text("文件信息不完整，暂不可下载。").foregroundStyle(.secondary)
+                    Text("文件信息不完整，暂不可下载。").foregroundStyle(Color.secondary)
                 }
                 referenceLinks(doc.sources.filter { !record.sources.contains($0) })
             }
@@ -159,7 +161,7 @@ struct CurriculumDetailView: View {
             if let spec {
                 attachment(spec, title: collection.title, page: nil)
             } else {
-                Text("文件信息不完整，暂不可下载。").foregroundStyle(.secondary)
+                Text("文件信息不完整，暂不可下载。").foregroundStyle(Color.secondary)
             }
             referenceLinks(collection.sources)
         }
@@ -172,8 +174,7 @@ struct CurriculumDetailView: View {
                     } label: {
                         DirectoryRow(title: scheme.program,
                                      subtitle: "PDF 第 \(scheme.pdfPage) 页 · " +
-                                       (cached ? "离线阅读" : "下载整册 \(fileSize(spec.bytes))"),
-                                     symbol: "bookmark")
+                                       (cached ? "离线阅读" : "下载整册 \(fileSize(spec.bytes))"))
                     }
                     .disabled(!store.opening.isEmpty)
                 }
@@ -194,22 +195,23 @@ struct CurriculumDetailView: View {
     private func attachment(_ spec: CurriculumDownloadSpec, title: String, page: Int?) -> some View {
         let saved = isSaved(spec)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("\(spec.fileExtension.uppercased()) · \(fileSize(spec.bytes))").font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text("\(spec.fileExtension.uppercased()) · \(fileSize(spec.bytes))")
+                .font(.subheadline)
+                .foregroundStyle(Color.secondary)
             if store.opening.contains(spec.id) {
                 ProgressView(saved ? "正在校验…" : "正在下载并校验…")
             } else {
                 Button {
                     open(spec, title: title, page: page, download: !saved)
                 } label: {
-                    Label(saved ? "离线打开" : "下载并打开", systemImage: saved ? "doc.text" : "arrow.down.circle")
-                        .frame(maxWidth: .infinity)
+                    Text(saved ? "离线打开" : "下载并打开").wideButtonLabel()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!store.opening.isEmpty)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
+        .separatorAtContentEdge()
     }
 
     private func open(_ spec: CurriculumDownloadSpec, title: String, page: Int?, download: Bool) {

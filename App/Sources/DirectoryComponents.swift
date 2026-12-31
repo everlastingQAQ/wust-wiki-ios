@@ -2,10 +2,12 @@ import SwiftUI
 import WikiContract
 
 extension View {
+    /// Directories share one title size, so opening a page never makes the title jump.
     func directorySearch(_ query: Binding<String>, prompt: String) -> some View {
         searchable(text: query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(prompt))
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -14,29 +16,25 @@ struct DirectoryRow: View {
     var subtitle = ""
     var symbol: String?
     var tint: Color = .accentColor
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                    .foregroundStyle(tint)
-                    .frame(width: 38, height: 38)
-                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+        HStack(spacing: Metrics.badgeGap) {
+            if let symbol { IconBadge(symbol: symbol, tint: tint) }
+            VStack(alignment: .leading, spacing: 2) {
+                // Named colours stay neutral inside buttons and links, where `.primary` follows the tint.
+                Text(title).font(.body.weight(.medium)).foregroundStyle(Color.primary)
                 if !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    Text(subtitle).font(.subheadline).foregroundStyle(Color.secondary)
                 }
             }
+            .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .opacity(isEnabled ? 1 : 0.5)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
@@ -50,8 +48,9 @@ struct DirectoryBadge: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.vertical, 3)
+            .background(Wash(tint: tint), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
@@ -64,11 +63,23 @@ struct WebsiteLink: View {
     var body: some View {
         if let url = ContractValidator.safeHTTPSURL(address), let host = url.host {
             Link(destination: url) {
-                HStack(spacing: 12) {
-                    DirectoryRow(title: title, subtitle: detail.isEmpty ? host : "\(detail)\n\(host)")
-                    Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold))
-                        .accessibilityHidden(true)
+                HStack(spacing: Metrics.badgeGap) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+                        if !detail.isEmpty {
+                            Text(detail).font(.subheadline).foregroundStyle(Color.secondary)
+                        }
+                        Text(host).font(.footnote).foregroundStyle(Color.secondary)
+                    }
+                    // Links centre wrapped text. Every line must share the title's left edge.
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    RowChevron(symbol: "arrow.up.right")
                 }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
             }
             .accessibilityHint("在浏览器打开")
         }
@@ -79,6 +90,7 @@ struct DirectoryField: View {
     let label: String
     let text: String
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var labelWidth: CGFloat = 80
 
     var body: some View {
         if !text.isEmpty {
@@ -86,13 +98,20 @@ struct DirectoryField: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
             layout {
-                Text(label).font(.subheadline).foregroundStyle(.secondary)
-                    .frame(width: typeSize.isAccessibilitySize ? nil : 90, alignment: .leading)
+                Text(label).font(.subheadline).foregroundStyle(Color.secondary)
+                    .frame(width: typeSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading)
                 Text(text).frame(maxWidth: .infinity, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+struct CatalogUnavailableView: View {
+    var body: some View {
+        ContentUnavailableView("校园资料加载失败", systemImage: "books.vertical",
+                               description: Text("请检查安装包是否完整。"))
     }
 }
 

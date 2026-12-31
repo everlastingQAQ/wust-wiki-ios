@@ -14,44 +14,148 @@ struct CourseDetailSheet: View {
             CourseEditorSheet(store: store, campus: campus, course: course)
         } else {
             NavigationStack {
+                CourseDetails(store: store, campus: campus, course: course)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                        if course.source != .schoolSynced {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button("编辑") { editing = true }.accessibilityIdentifier("course.edit")
+                            }
+                        }
+                    }
+            }
+            .schoolPrivacyShield()
+        }
+    }
+}
+
+/// Lists everything taught at one place in the grid, or every course without a confirmed time.
+struct CourseListSheet: View {
+    enum Content { case slot(ScheduleSlot), pending([LocalCourse]) }
+
+    let store: AppStore
+    let campus: Campus
+    let content: Content
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing: LocalCourse?
+
+    var body: some View {
+        if let editing {
+            CourseEditorSheet(store: store, campus: campus, course: editing)
+        } else {
+            NavigationStack {
                 List {
-                    Section {
-                        Text(course.name).font(.title2.bold())
-                        DirectoryField(label: "教师", text: course.teacher.isEmpty ? "待定" : course.teacher)
-                        DirectoryField(label: "地点", text: course.location.isEmpty ? "待定" : course.location)
-                    }
-                    Section("上课时间") {
-                        DirectoryField(label: "学期", text: course.termId)
-                        DirectoryField(label: "每周", text: "\(course.dayTitle) · \(course.sectionsText)")
-                        if let time = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus)) {
-                            DirectoryField(label: campus.title + "作息", text: time)
+                    switch content {
+                    case .slot(let slot):
+                        sections(slot)
+                    case .pending(let courses):
+                        Section {
+                            ForEach(courses) { course in
+                                row(course) { PendingCourseText(course: course) }
+                            }
+                        } footer: {
+                            Text(PendingCourseText.advice)
                         }
-                        DirectoryField(label: "周次", text: course.weeksRaw.isEmpty ? "待确认" : course.weeksRaw)
-                        if course.needsConfirmation {
-                            Label(course.source == .schoolSynced ? "请前往教务系统核对原始时间" : "请编辑并确认周次和节次",
-                                  systemImage: "exclamationmark.triangle")
-                        }
-                    }
-                    if !course.note.isEmpty {
-                        Section("备注") { Text(course.note) }
-                    }
-                    Section {
-                        DirectoryField(label: "来源", text: course.sourceTitle)
                     }
                 }
-                .navigationTitle("课程详情")
+                .browsingText()
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
-                    if course.source != .schoolSynced {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("编辑") { editing = true }.accessibilityIdentifier("course.edit")
-                        }
-                    }
                 }
             }
             .schoolPrivacyShield()
         }
+    }
+
+    private var title: String {
+        guard case .slot(let slot) = content else { return "时间待确认" }
+        let sections = slot.start == slot.end ? "\(slot.start)" : "\(slot.start)–\(slot.end)"
+        return "\(LocalCourse.dayNames[slot.day - 1]) · 第 \(sections) 节"
+    }
+
+    @ViewBuilder private func sections(_ slot: ScheduleSlot) -> some View {
+        if !slot.lessons.isEmpty {
+            Section {
+                ForEach(slot.lessons.map(LessonLine.init)) { line in
+                    row(line.course) { LessonRow(line: line, showWeeks: true) }
+                }
+            } header: {
+                Text("本周")
+            } footer: {
+                if slot.hasConflict { Text("这些课程的上课时间重叠，请核对周次或到教务系统确认。") }
+            }
+        }
+        if !slot.others.isEmpty {
+            Section("其他周") {
+                ForEach(slot.others) { course in
+                    let clock = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus))
+                    row(course) { LessonRow(line: LessonLine(course: course, clock: clock), showWeeks: true) }
+                }
+            }
+        }
+    }
+
+    private func row(_ course: LocalCourse, @ViewBuilder label: () -> some View) -> some View {
+        NavigationLink {
+            CourseDetails(store: store, campus: campus, course: course)
+                .toolbar {
+                    if course.source != .schoolSynced {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("编辑") { editing = course }.accessibilityIdentifier("course.edit")
+                        }
+                    }
+                }
+        } label: {
+            label().padding(.vertical, 4).separatorAtContentEdge()
+        }
+        .accessibilityIdentifier("slot.course.\(course.startSection)")
+    }
+}
+
+private struct CourseDetails: View {
+    let store: AppStore
+    let campus: Campus
+    let course: LocalCourse
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(course.color).frame(width: 10, height: 10).accessibilityHidden(true)
+                        Text(course.name).font(.title3.bold())
+                    }
+                    Text("\(course.dayTitle) · \(course.sectionsText)")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                }
+                .padding(.vertical, 2)
+                .separatorAtContentEdge()
+                .accessibilityElement(children: .combine)
+                DirectoryField(label: "地点", text: course.location.isEmpty ? "待定" : course.location)
+                DirectoryField(label: "教师", text: course.teacher.isEmpty ? "待定" : course.teacher)
+            }
+            Section("上课时间") {
+                if let time = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus)) {
+                    DirectoryField(label: "时间", text: "\(time)（\(campus.title)作息）")
+                }
+                DirectoryField(label: "周次", text: course.weeksRaw.isEmpty ? "待确认" : course.weeksRaw)
+                DirectoryField(label: "学期", text: termTitle(course.termId))
+                if course.needsConfirmation {
+                    Notice(course.source == .schoolSynced ? "请前往教务系统核对原始时间" : "请编辑并确认周次和节次")
+                }
+            }
+            if !course.note.isEmpty {
+                Section("备注") { Text(course.note) }
+            }
+            Section {
+                DirectoryField(label: "来源", text: course.sourceTitle)
+            }
+        }
+        .navigationTitle("课程详情")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -92,7 +196,7 @@ struct CourseEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(store.termId) {
+                Section(termTitle(store.termId)) {
                     TextField("课程名称", text: $draft.name)
                         .accessibilityIdentifier("course.name")
                     TextField("教师", text: $draft.teacher)
@@ -165,8 +269,7 @@ struct CourseEditorSheet: View {
                 ForEach(1...7, id: \.self) { day in Text(LocalCourse.dayNames[day - 1]).tag(day) }
             }
             if draft.start == 0, let course {
-                Label("原节次为“\(course.sectionsText)”。请选择正确的节次。", systemImage: "exclamationmark.triangle")
-                    .font(.subheadline)
+                Notice("原节次为“\(course.sectionsText)”。请选择正确的节次。")
             }
             Picker("开始节次", selection: Binding(get: { draft.start }, set: { start in
                 draft.start = start
@@ -195,18 +298,20 @@ struct CourseEditorSheet: View {
             if let weeks = ScheduleParser.teachingWeeks(draft.weeks) {
                 let numbers = weeks.map(String.init).joined(separator: ", ")
                 Text("第 \(numbers) 周")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
                     .accessibilityIdentifier("course.parsedWeeks")
             } else {
-                Label("暂未识别周次，将归入待确认", systemImage: "exclamationmark.triangle")
-                    .font(.subheadline)
+                Notice("暂未识别周次，将归入待确认")
                     .accessibilityIdentifier("course.pending")
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 220 : 125))]) {
                 ForEach(["1-16周", "1-16周(单)", "1-16周(双)", "1-8周"], id: \.self) { text in
                     Button { draft.weeks = text } label: {
-                        Text(text).frame(maxWidth: .infinity, minHeight: 32)
-                    }.buttonStyle(.bordered).font(.subheadline)
+                        Text(text).wideButtonLabel()
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.subheadline)
                 }
             }
         } header: {

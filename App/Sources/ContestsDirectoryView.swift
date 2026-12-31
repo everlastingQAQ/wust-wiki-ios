@@ -43,35 +43,35 @@ struct ContestsDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .navigationTitle("竞赛目录")
         .directorySearch($query, prompt: "搜索竞赛、级别或组织单位")
     }
 }
 
+/// Name first, then who runs it, then its class. Every row starts with text at the same edge.
 private struct ContestLabel: View {
     let entry: ContestListing
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let contest = entry.contest
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 10))
-        VStack(alignment: .leading, spacing: 8) {
-            layout {
-                DirectoryBadge(title: contest.level)
-                if contest.ranked {
-                    Label("榜单赛事", systemImage: "rosette")
-                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                }
-                Text("\(entry.year) · 第 \(contest.id) 项").font(.caption).foregroundStyle(.secondary)
-            }
-            Text(contest.name).font(.body.weight(.medium))
+        VStack(alignment: .leading, spacing: 4) {
+            Text(contest.name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
             Text(contest.organizers.joined(separator: "、"))
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(Color.secondary)
+            HStack(spacing: 8) {
+                DirectoryBadge(title: contest.level)
+                Text((contest.ranked ? "榜单赛事 · " : "") + "第 \(contest.id) 项")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.secondary)
+            }
+            .padding(.top, 2)
         }
+        .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
+        .separatorAtContentEdge()
         .accessibilityElement(children: .combine)
     }
 }
@@ -84,6 +84,7 @@ struct ContestDetailView: View {
         List {
             Section {
                 ContestLabel(entry: listing)
+                DirectoryField(label: "年份", text: listing.year)
                 DirectoryField(label: "主办单位", text: contest.host)
                 DirectoryField(label: "参赛对象", text: contest.audience ?? "")
                 DirectoryField(label: "入选榜单", text: contest.ranked ? "是" : "否")

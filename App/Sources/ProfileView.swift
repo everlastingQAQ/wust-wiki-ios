@@ -12,40 +12,42 @@ struct ProfileView: View {
     @State private var resetFile: LocalPersistence.File?
     @State private var action = LocalAction()
 
-    private enum Route: Hashable { case gpa, downloads, about }
+    private enum Route: Hashable { case downloads, privacy, about }
 
     var body: some View {
         List {
             SchoolAccountView(store: store, campus: campus)
-            Section {
-                NavigationLink(value: Route.gpa) {
-                    DirectoryRow(title: "绩点试算", subtitle: "手动 \(store.grades.count) 条 · 教务 \(store.school.grades?.entries.count ?? 0) 条",
-                                 symbol: "chart.bar.fill", tint: .indigo)
-                }
-                .accessibilityIdentifier("profile.gpa")
-            }
             if !store.local.problems.isEmpty { recovery }
             Section("校区与学期") {
-                Picker("校区", selection: $campus) {
+                Picker(selection: $campus) {
                     ForEach(Campus.allCases, id: \.self) { value in Text(value.title).tag(value) }
+                } label: {
+                    HStack(spacing: Metrics.badgeGap) {
+                        IconBadge(symbol: "mappin.and.ellipse", tint: .gray)
+                        Text("校区").font(.body.weight(.medium))
+                    }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.campus")
                 Button { showingTerms = true } label: {
-                    DirectoryRow(title: "学期与教学周", subtitle: "\(store.termId) · \(store.teachingWeek.title)",
-                                 symbol: "calendar")
+                    HStack(spacing: Metrics.badgeGap) {
+                        DirectoryRow(title: "学期与教学周", subtitle: "\(termTitle(store.termId)) · \(store.teachingWeek.title)",
+                                     symbol: "calendar", tint: .gray)
+                        RowChevron()
+                    }
                 }
                 .disabled(store.local.problems[.terms] != nil)
                 .accessibilityIdentifier("profile.terms")
             }
-            Section("离线培养方案管理") {
+            Section {
                 NavigationLink(value: Route.downloads) {
-                    DirectoryRow(title: "已下载文件", subtitle: store.storageSummary, symbol: "folder.fill")
+                    DirectoryRow(title: "已下载的培养方案", subtitle: store.storageSummary, symbol: "folder.fill", tint: .gray)
                 }
                 .accessibilityIdentifier("settings.downloads")
-                Label(store.terms == nil || store.catalog == nil ? "离线资料加载失败" : "校历与手册可离线",
-                      systemImage: "internaldrive")
-                    .font(.subheadline).foregroundStyle(.secondary)
+            } header: {
+                Text("离线文件")
+            } footer: {
+                Text(store.terms == nil || store.catalog == nil ? "离线资料加载失败" : "校历与手册已内置，无需下载。")
                     .accessibilityIdentifier("settings.offline")
             }
             Section("应用信息") {
@@ -57,7 +59,6 @@ struct ProfileView: View {
                         showingDiagnostics = true
                     }
                 } label: { version }
-                .foregroundStyle(.primary)
                 .accessibilityIdentifier("settings.version")
                 .accessibilityHint("连续轻点五次打开诊断")
                 #if DEBUG
@@ -67,29 +68,25 @@ struct ProfileView: View {
                 version.accessibilityIdentifier("settings.version")
                 diagnosticsButton
                 #endif
-                NavigationLink("关于", value: Route.about)
-                    .accessibilityIdentifier("settings.about")
-            }
-            Section("隐私") {
-                Text("手动课表和绩点无需登录。教务同步由本机直连学校，应用不保存密码。同步成绩只留在内存。导出只包含手动和导入的课程，分享前请核对教师、地点和备注。")
-                Text("手册与搜索在本机运行，培养方案按需下载。食堂仅匿名读取，不跟踪用户。诊断仅保留在内存中，不含课表和成绩，由你主动复制或分享。")
-                    .accessibilityIdentifier("settings.privacy")
+                NavigationLink(value: Route.privacy) {
+                    DirectoryRow(title: "隐私说明", symbol: "hand.raised.fill", tint: .gray)
+                }
+                .accessibilityIdentifier("settings.privacy")
+                NavigationLink(value: Route.about) {
+                    DirectoryRow(title: "关于", symbol: "book.closed.fill", tint: .gray)
+                }
+                .accessibilityIdentifier("settings.about")
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("我的")
+        .browsingText()
+        .navigationTitle("个人")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: Route.self) { route in
             switch route {
-            case .gpa: GPACalculatorView(store: store)
             case .downloads: SavedCurriculaView(store: store)
-            case .about:
-                List {
-                    Text("武科大 Wiki").font(.title2.bold())
-                    Text("学生维护 · 非学校官方应用")
-                    Text("校园生活指南 · 本机课表与绩点试算")
-                    WebsiteLink(title: "武科大 Wiki", address: "https://wiki.wustacm.com/")
-                    Text("校园资料来自获授权的武科大 Wiki。校历、成绩和办理要求请以学校最新通知及教务系统为准。")
-                }.navigationTitle("关于")
+            case .privacy: PrivacyView()
+            case .about: AboutView()
             }
         }
         .task { await store.refreshSaved() }
@@ -132,18 +129,56 @@ struct ProfileView: View {
     }
 
     private var version: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("版本 \(store.version) (\(store.build))")
-            Text(store.channel.rawValue).font(.subheadline).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        DirectoryRow(title: "版本 \(store.version) (\(store.build))", subtitle: store.channel.rawValue,
+                     symbol: "info.circle.fill", tint: .gray)
     }
 
     private var diagnosticsButton: some View {
-        Button("帮助与诊断") { showingDiagnostics = true }
-            .accessibilityIdentifier("settings.diagnosticsButton")
+        Button { showingDiagnostics = true } label: {
+            HStack(spacing: Metrics.badgeGap) {
+                DirectoryRow(title: "帮助与诊断", symbol: "stethoscope", tint: .gray)
+                RowChevron()
+            }
+        }
+        .accessibilityIdentifier("settings.diagnosticsButton")
+    }
+}
+
+private struct PrivacyView: View {
+    var body: some View {
+        List {
+            Section("课表与成绩") {
+                Text("手动课表和绩点无需登录。教务同步由本机直连学校，应用不保存密码。同步成绩只留在内存。")
+                Text("导出只包含手动和导入的课程，分享前请核对教师、地点和备注。")
+            }
+            Section("手册与服务") {
+                Text("手册与搜索在本机运行，培养方案按需下载。食堂仅匿名读取，不跟踪用户。")
+                Text("诊断仅保留在内存中，不含课表和成绩，由你主动复制或分享。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("隐私说明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AboutView: View {
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("武科大 Wiki").font(.title3.bold())
+                    Text("校园生活指南、本机课表与绩点计算").font(.subheadline).foregroundStyle(Color.secondary)
+                }
+                .padding(.vertical, 2)
+                WebsiteLink(title: "武科大 Wiki 网页版", address: "https://wiki.wustacm.com/")
+            } footer: {
+                Text("学生维护，非学校官方应用。校园资料来自获授权的武科大 Wiki。校历、成绩和办理要求请以学校最新通知及教务系统为准。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

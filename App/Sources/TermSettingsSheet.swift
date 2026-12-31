@@ -41,7 +41,7 @@ struct TermSettingsSheet: View {
             Form {
                 Section {
                     Picker("当前学期", selection: $term) {
-                        ForEach(store.termIDs, id: \.self) { id in Text(id).tag(id) }
+                        ForEach(store.termIDs, id: \.self) { id in Text(termTitle(id)).tag(id) }
                     }
                     .accessibilityIdentifier("term.picker")
                     .onChange(of: term) { _, id in
@@ -62,7 +62,8 @@ struct TermSettingsSheet: View {
                         .datePickerStyle(.compact)
                         .accessibilityIdentifier("term.monday")
                         Text("第 1 周从 \(CampusCalendar.dayString(monday)) 周一开始")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
                     } else if let date = store.school.terms.first(where: { $0.id == term })?.week1Monday {
                         Text("教务同步的第 1 周周一为 \(date)").font(.subheadline)
                     } else if let baseline = store.terms?.terms.first(where: { $0.id == term }),
@@ -70,7 +71,8 @@ struct TermSettingsSheet: View {
                         Text("校历第 1 周周一为 \(date)").font(.subheadline)
                     } else {
                         Text("校历尚未确认。请核对学校通知，再开启自定义设置。")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
                     }
                     if custom {
                         Button("恢复默认校历") { custom = false }
@@ -80,13 +82,10 @@ struct TermSettingsSheet: View {
                     Text("按北京时间计算。选择任意日期会自动对齐到当周周一。")
                 }
                 Section("保存后") {
-                    Label("今天 · \(preview.title)", systemImage: "calendar")
-                        .font(.headline)
+                    Text("今天 · \(preview.title)")
+                        .font(.body.weight(.medium))
                         .accessibilityIdentifier("term.preview")
-                    if preview == .outOfRange {
-                        Text("日期超出本学期范围，请核对学期和第 1 周日期。")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
+                    if preview == .outOfRange { Notice("日期超出本学期范围，请核对学期和第 1 周日期。") }
                 }
             }
             .navigationTitle("学期与教学周")

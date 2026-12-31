@@ -16,11 +16,7 @@ struct PlacesView: View {
                         NavigationLink {
                             PlaceDetailView(place: place)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                DirectoryBadge(title: place.area, tint: .teal)
-                                DirectoryRow(title: place.name, subtitle: place.category)
-                            }
-                            .padding(.vertical, 4)
+                            DirectoryRow(title: place.name, subtitle: "\(place.area) · \(place.category)")
                         }
                     }
                 }
@@ -29,6 +25,7 @@ struct PlacesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("校区与地点")
         .directorySearch($query, prompt: "搜索校区、交通或周边去处")
@@ -48,19 +45,16 @@ struct PlaceDetailView: View {
     var body: some View {
         List {
             Section {
-                DirectoryBadge(title: place.area, tint: .teal)
-                DirectoryRow(title: place.name, subtitle: place.category)
+                DirectoryRow(title: place.name, subtitle: "\(place.area) · \(place.category)")
                 if let coordinate {
                     DirectoryField(label: "纬度", text: String(coordinate.latitude)).textSelection(.enabled)
                     DirectoryField(label: "经度", text: String(coordinate.longitude)).textSelection(.enabled)
-                    Button {
+                    Button("在苹果地图中打开") {
                         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
                         item.name = place.name
                         failed = !item.openInMaps()
-                    } label: {
-                        Label("在苹果地图中打开", systemImage: "map")
                     }
-                    if failed { Text("无法打开地图，请稍后重试。").foregroundStyle(.secondary) }
+                    if failed { Notice("无法打开地图，请稍后重试。") }
                 }
             }
             Section("坐标来源") {

@@ -567,6 +567,57 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(catalog.search.search("入学").first?.results.first?.title, "新生入学办理")
     }
 
+    func testScheduleSlotsGroupClashesAndKeepOtherWeeksApart() throws {
+        func course(_ name: String, _ start: Int, _ end: Int, weeks: [Int], day: Int = 5) throws -> LocalCourse {
+            try LocalCourse(name: name, day: day, startSection: start, endSection: end, weeksRaw: "合成周次",
+                            parsedWeeks: weeks, campus: .huangjiahu, termId: "2026-2027-1")
+        }
+        let courses = try [course("甲", 1, 2, weeks: [2]), course("乙", 2, 3, weeks: [2]),
+                           course("丙", 3, 4, weeks: [3]), course("丁", 5, 6, weeks: [3]),
+                           course("戊", 6, 6, weeks: [4]), course("己", 9, 10, weeks: [2, 3]),
+                           course("庚", 1, 2, weeks: [2], day: 7)]
+        let monday = try XCTUnwrap(CampusCalendar.date("2026-09-07"))
+        let days = ScheduleDay.week(2, monday: monday, courses: courses, times: [])
+        XCTAssertEqual(days.map(\.id), Array(1...7))
+        XCTAssertEqual(days[4].monthAndDay?.month, 9)
+        XCTAssertEqual(days[4].monthAndDay?.day, 11)
+        XCTAssertEqual(days[6].slots.flatMap(\.courses).map(\.name), ["庚"])
+
+        // 乙 overlaps 甲. 丙 belongs to another week, so it joins their place without stretching it.
+        let slots = days[4].slots
+        XCTAssertEqual(slots.map(\.id), ["5.1", "5.5", "5.9"])
+        XCTAssertEqual(slots.map(\.end), [3, 6, 10])
+        XCTAssertEqual(slots.map(\.hasConflict), [true, false, false])
+        XCTAssertEqual(slots.map(\.hasMore), [true, true, false])
+        XCTAssertEqual(slots[0].lessons.map(\.course.name), ["甲", "乙"])
+        XCTAssertEqual(slots[0].others.map(\.name), ["丙"])
+        XCTAssertTrue(slots[1].lessons.isEmpty)
+        XCTAssertEqual(slots[1].others.map(\.name), ["丁", "戊"])
+        XCTAssertEqual(slots[2].courses.map(\.name), ["己"])
+
+        let undated = ScheduleDay.week(nil, monday: nil, courses: courses, times: [])
+        XCTAssertTrue(undated.allSatisfy { $0.slots.isEmpty && $0.monthAndDay == nil })
+    }
+
+    func testTimetableLabels() {
+        let times = [["08:20", "09:05"], ["09:15", "10:00"], ["10:20", "11:05"]]
+        let blocks = SectionBlock.blocks(count: 5, times: times)
+        XCTAssertEqual(blocks.map(\.first), [1, 3, 5])
+        XCTAssertEqual(blocks.map(\.last), [2, 4, 5])
+        XCTAssertEqual(blocks.map(\.start), ["08:20", "10:20", nil])
+        XCTAssertEqual(blocks.map(\.end), ["10:00", nil, nil])
+        XCTAssertEqual(termTitle("2026-2027-1"), "2026-2027 第 1 学期")
+        XCTAssertEqual(termTitle("未知学期"), "未知学期")
+        XCTAssertEqual([35, 60, 80].map { durationText(minutes: $0) }, ["35 分钟", "1 小时", "1 小时 20 分钟"])
+        for name in ["高等数学", "C语言程序设计", "大学物理实验A"] {
+            XCTAssertTrue(breaksAfterTwo(name, capacity: 3.4), name)
+        }
+        for name in ["", "体育课", "计算机网络", "马克思主义原理", "Java", "教一楼 203"] {
+            XCTAssertFalse(breaksAfterTwo(name, capacity: 3.4), name)
+        }
+        XCTAssertFalse(breaksAfterTwo("高等数学", capacity: 4))
+    }
+
     func testPhysicalPageNumbers() {
         let url = URL(fileURLWithPath: "/test.pdf")
         for (page, expected) in [(nil, nil), (0, nil), (1, 0), (5, 4), (6, nil)] as [(Int?, Int?)] {

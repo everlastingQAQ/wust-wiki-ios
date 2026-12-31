@@ -22,12 +22,14 @@ struct CoderDirectoryView: View {
     var body: some View {
         let matches = entries
         List {
-            Picker("类型", selection: $showBlogs) {
-                Text("俱乐部").tag(false)
-                Text("校友博客").tag(true)
+            Section {
+                Picker("类型", selection: $showBlogs) {
+                    Text("俱乐部").tag(false)
+                    Text("校友博客").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("coder.type")
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("coder.type")
             Section {
                 if matches.isEmpty { ContentUnavailableView.search(text: query) }
                 ForEach(matches) { item in
@@ -51,8 +53,8 @@ struct CoderDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .navigationTitle("俱乐部与校友博客")
-        .navigationBarTitleDisplayMode(.inline)
         .directorySearch($query, prompt: "搜索名称、作者或标签")
     }
 

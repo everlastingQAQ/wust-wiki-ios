@@ -30,6 +30,7 @@ struct NavigationDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .overlay { if urls.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("武科大导航")
         .directorySearch($query, prompt: "搜索网站、服务与关键词")

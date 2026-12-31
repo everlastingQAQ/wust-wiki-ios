@@ -88,7 +88,9 @@ struct OfficeReaderSheet: View {
             .padding()
             .navigationTitle("文档预览")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+            }
             .quickLookPreview($preview)
         }
     }

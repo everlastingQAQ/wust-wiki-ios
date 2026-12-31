@@ -66,8 +66,8 @@ struct GradeEditorSheet: View {
                         }
                     }
                     if let reason = GPACalculator.skipReason(credit: draft.normalizedCredit, point: draft.normalizedPoint) {
-                        Label("\(reason.title)，可保存，试算时跳过。", systemImage: "info.circle")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        Notice("\(reason.title(credit: draft.credit, point: draft.point))，可保存，试算时跳过。",
+                               symbol: "info.circle.fill", tint: .secondary, font: .footnote)
                     }
                 } header: {
                     Text("成绩与绩点")

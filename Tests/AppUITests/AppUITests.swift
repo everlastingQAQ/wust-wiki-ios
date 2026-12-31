@@ -28,7 +28,7 @@ final class AppUITests: XCTestCase {
     func testOfflineSchoolSyncPreviewAndLogout() {
         let app = launch(seeded: false, school: true)
         _ = find("today.highlight", in: app)
-        app.tabBars.buttons["我的"].tap()
+        app.tabBars.buttons["个人"].tap()
         XCTAssertTrue(find("school.status", in: app).label.contains("2026-2027-1"))
         _ = find("school.gradeStatus", in: app)
         _ = find("school.term", in: app)
@@ -40,15 +40,41 @@ final class AppUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         _ = find("school.login", in: app)
-        app.tabBars.buttons["今日"].tap()
+        app.tabBars.buttons["首页"].tap()
         _ = find("schedule.empty.add", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["today.highlight"].exists)
+    }
+
+    /// Signed out, 成绩查询 asks for a login first. Signed in, it opens the synced grades.
+    @MainActor
+    func testGradeLookupFollowsTheAccount() {
+        let guest = launch(seeded: false)
+        reveal("home.grades", in: guest).tap()
+        _ = find("school.username", in: guest)
+        guest.buttons["取消"].tap()
+        reveal("home.times", in: guest).tap()
+        _ = find("times.section.1", in: guest)
+        guest.terminate()
+
+        let member = launch(seeded: false, school: true)
+        reveal("home.grades", in: member).tap()
+        XCTAssertTrue(member.navigationBars["成绩查询"].waitForExistence(timeout: 5))
+        _ = find("school.grade.row", in: member)
     }
 
     @MainActor
     private func find(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         let element = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         XCTAssertTrue(element.waitForExistence(timeout: 5), identifier)
+        return element
+    }
+
+    /// Lists create rows as they scroll, and a row behind the tab bar cannot be tapped.
+    @MainActor
+    private func reveal(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        let element = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        for _ in 0..<6 where !element.waitForExistence(timeout: 1) || !element.isHittable { app.swipeUp() }
+        XCTAssertTrue(element.exists && element.isHittable, identifier)
         return element
     }
 
@@ -59,6 +85,7 @@ final class AppUITests: XCTestCase {
             _ = find("today.highlight", in: app)
             XCTAssertEqual(find("today.week", in: app).label, "第 2 教学周")
             XCTAssertEqual(find("today.campus", in: app).label, "黄家湖")
+            XCTAssertTrue(find("today.pending", in: app).label.contains("实践活动"))
             capture("today-\(theme)-\(type)")
 
             app.tabBars.buttons["课表"].tap()
@@ -69,24 +96,65 @@ final class AppUITests: XCTestCase {
             } else {
                 _ = find("schedule.grid", in: app)
                 _ = find("schedule.week", in: app)
-                capture("schedule-\(theme)-standard")
-                app.tabBars.buttons["校园"].tap()
-                _ = find("campus.guides", in: app)
-                XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
-                capture("campus-\(theme)-standard")
+            }
+            capture("schedule-\(theme)-\(type)")
+
+            app.tabBars.buttons["校园"].tap()
+            _ = find("campus.category", in: app)
+            let guide = find("guide./campus/accommodation", in: app)
+            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+            capture("campus-\(theme)-\(type)")
+            if type == "ax3" {
+                guide.tap()
+                _ = find("guide.offline", in: app)
+                capture("guide-light-ax3")
+            }
+            if theme == "light" {
+                app.tabBars.buttons["个人"].tap()
+                _ = find("school.login", in: app)
+                capture("profile-light-\(type)")
             }
             if theme == "light" && type == "standard" {
-                app.tabBars.buttons["我的"].tap()
-                let gpa = find("profile.gpa", in: app)
                 _ = find("settings.downloads", in: app)
-                capture("profile-light-standard")
-                gpa.tap()
+                app.tabBars.buttons["首页"].tap()
+                reveal("home.gpa", in: app).tap()
                 _ = find("gpa.all", in: app)
                 _ = find("gpa.latest", in: app)
                 capture("gpa-light-standard")
             }
             app.terminate()
         }
+    }
+
+    @MainActor
+    func testWeekNavigationAndClashingCourses() {
+        let app = launch()
+        app.tabBars.buttons["课表"].tap()
+        find("schedule.tile.5.5.0", in: app).tap()
+        let rows = app.descendants(matching: .any).matching(identifier: "slot.course.5")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        for name in ["艺术鉴赏", "工程制图"] {
+            XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists, name)
+        }
+        capture("schedule-conflict-light-standard")
+        app.buttons["完成"].tap()
+
+        app.buttons["下一周"].tap()
+        find("schedule.current", in: app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["第 2 周"].waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["schedule.current"])
+        waitForExpectations(timeout: 5)
+
+        // The tab keeps the week last shown, and the link on 首页 returns to the current one.
+        app.buttons["下一周"].tap()
+        _ = find("schedule.current", in: app)
+        app.tabBars.buttons["首页"].tap()
+        app.tabBars.buttons["课表"].tap()
+        _ = find("schedule.current", in: app)
+        app.tabBars.buttons["首页"].tap()
+        find("today.schedule", in: app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["第 2 周"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
     }
 
     @MainActor
@@ -104,7 +172,7 @@ final class AppUITests: XCTestCase {
     @MainActor
     func testDiagnosticsAndVersionShortcut() {
         let app = launch()
-        app.tabBars.buttons["我的"].tap()
+        app.tabBars.buttons["个人"].tap()
         let diagnostics = app.buttons["settings.diagnosticsButton"]
         if !diagnostics.exists || !diagnostics.isHittable { app.swipeUp() }
         XCTAssertTrue(diagnostics.waitForExistence(timeout: 5))
@@ -141,7 +209,7 @@ final class AppUITests: XCTestCase {
     func testCurriculaDirectory() {
         let app = launch()
         app.tabBars.buttons["校园"].tap()
-        find("campus.curricula", in: app).tap()
+        reveal("campus.curricula", in: app).tap()
         _ = find("curricula.college", in: app)
         _ = find("curriculum.4262169dae945fba", in: app)
         capture("curricula-light-standard")
@@ -157,15 +225,15 @@ final class AppUITests: XCTestCase {
     func testContestEditions() {
         let app = launch()
         app.tabBars.buttons["校园"].tap()
-        find("campus.contests", in: app).tap()
-        let years = app.segmentedControls.firstMatch
-        XCTAssertTrue(years.waitForExistence(timeout: 5))
+        reveal("campus.contests", in: app).tap()
+        let older = app.buttons["2024"]
+        XCTAssertTrue(older.waitForExistence(timeout: 5))
         _ = find("contest.2025-1", in: app)
         capture("contests-2025-light-standard")
-        years.buttons["2024"].tap()
+        older.tap()
         _ = find("contest.2024-1", in: app)
         capture("contests-2024-light-standard")
-        years.buttons["2025"].tap()
+        app.buttons["2025"].tap()
         _ = find("contest.2025-1", in: app)
     }
 
@@ -173,10 +241,8 @@ final class AppUITests: XCTestCase {
     func testFoodUnavailableOpensOfflineGuide() {
         let app = launch()
         app.tabBars.buttons["校园"].tap()
-        _ = find("campus.guides", in: app)
-        let food = app.descendants(matching: .any).matching(identifier: "campus.food").firstMatch
-        if !food.exists || !food.isHittable { app.swipeUp() }
-        find("campus.food", in: app).tap()
+        _ = find("campus.category", in: app)
+        reveal("campus.food", in: app).tap()
         find("food.offlineGuide", in: app).tap()
         XCTAssertTrue(app.navigationBars["快递与外卖"].waitForExistence(timeout: 5))
     }

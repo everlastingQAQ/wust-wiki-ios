@@ -1,4 +1,5 @@
 import SwiftUI
+import WikiContract
 import WikiCore
 
 @main
@@ -57,10 +58,15 @@ struct WUSTWikiApp: App {
     }
 }
 
+private enum AppTab: Hashable { case home, schedule, campus, profile }
+
 private struct RootView: View {
     let store: AppStore
     @AppStorage("campus") private var savedCampus = Campus.huangjiahu.rawValue
     @State private var testCampus = Campus.huangjiahu
+    @State private var tab = AppTab.home
+    @State private var previewWeek: Int?
+    @State private var width: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
 
     private var campus: Binding<Campus> {
@@ -72,20 +78,31 @@ private struct RootView: View {
     var body: some View {
         Group {
             if store.localReady {
-                TabView {
-                    NavigationStack { TodayView(store: store, campus: campus.wrappedValue) }
-                        .tabItem { Label("今日", systemImage: "sun.max") }
-                    NavigationStack { ScheduleView(store: store, campus: campus) }
+                // The Android app's order. Its 钱包 tab has no iOS module yet, so it is left out.
+                TabView(selection: $tab) {
+                    HomeView(store: store, campus: campus.wrappedValue) {
+                        previewWeek = nil
+                        tab = .schedule
+                    }
+                    .tabItem { Label("首页", systemImage: "house") }
+                    .tag(AppTab.home)
+                    NavigationStack { ScheduleView(store: store, campus: campus, previewWeek: $previewWeek) }
                         .tabItem { Label("课表", systemImage: "calendar") }
+                        .tag(AppTab.schedule)
                     NavigationStack { CampusView(store: store) }
                         .tabItem { Label("校园", systemImage: "building.columns") }
+                        .tag(AppTab.campus)
                     NavigationStack { ProfileView(store: store, campus: campus) }
-                        .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                        .tabItem { Label("个人", systemImage: "person.crop.circle") }
+                        .tag(AppTab.profile)
                 }
             } else {
-                ProgressView("正在读取本机数据")
+                // Fill the screen, so its width is known before the first tab appears.
+                ProgressView("正在读取本机数据").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .environment(\.pageMargin, Metrics.margin(for: width))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .schoolPrivacyShield()
         .task(id: scenePhase) {
             guard scenePhase == .active, !store.isUITest else { return }

@@ -12,7 +12,9 @@ NAMES = ("today-light-standard", "today-dark-standard", "today-light-ax3",
 
 # Keep the existing M1 regression captures when they are present in the result bundle.
 EXTRA_NAMES = ("campus-dark-standard", "guide-light-standard", "curricula-light-standard",
-               "contests-2025-light-standard", "contests-2024-light-standard", "diagnostics-light-standard")
+               "contests-2025-light-standard", "contests-2024-light-standard", "diagnostics-light-standard",
+               "schedule-conflict-light-standard", "schedule-light-ax3", "campus-light-ax3", "guide-light-ax3",
+               "profile-light-ax3")
 
 
 def export(source, output):

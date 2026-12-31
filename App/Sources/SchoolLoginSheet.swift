@@ -13,11 +13,19 @@ struct SchoolLoginSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Label("本科生教务系统", systemImage: "building.columns.fill").font(.headline)
-                    Text("设备直接连接学校统一身份认证和教务系统。登录后同步校历与课表，成绩需要你单独刷新。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Text("auth.wust.edu.cn · bkjx.wust.edu.cn")
-                        .font(.footnote.monospaced()).foregroundStyle(.secondary)
+                    HStack(spacing: Metrics.badgeGap) {
+                        IconBadge(symbol: "building.columns.fill")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("本科生教务系统").font(.body.weight(.medium))
+                            Text("auth.wust.edu.cn · bkjx.wust.edu.cn")
+                                .font(.footnote)
+                                .foregroundStyle(Color.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                } footer: {
+                    Text("设备直接连接学校统一身份认证和教务系统。登录后同步校历与课表，成绩在你查询或刷新时获取。")
                 }
                 Section {
                     TextField("学号", text: $username)
@@ -31,28 +39,28 @@ struct SchoolLoginSheet: View {
                         .privacySensitive()
                         .accessibilityIdentifier("school.password")
                     Button { submit(web: false) } label: {
-                        Text("登录并同步课表").frame(maxWidth: .infinity, minHeight: 32)
+                        Text("登录并同步课表").wideButtonLabel()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                     .accessibilityIdentifier("school.submit")
+                    // Next to the buttons that start a login, so small screens show it without scrolling.
+                    if store.school.busy {
+                        ProgressView("正在连接学校").frame(maxWidth: .infinity)
+                    } else if submitted, let failure = store.school.failure {
+                        Notice(failure.schoolMessage).accessibilityIdentifier("school.loginFailure")
+                    }
                 } footer: {
                     Text("应用不保存账号和密码，只将学校会话保存到本机钥匙串。如需额外验证，请在弹出的学校页面手动完成登录。")
                 }
                 Section {
-                    Button { submit(web: true) } label: { Label("使用学校网页登录", systemImage: "safari") }
+                    Button { submit(web: true) } label: { Label("使用学校网页登录", systemImage: "globe") }
                         .accessibilityIdentifier("school.web")
                     Button { submit(web: true, preferPasskey: true) } label: {
                         Label("验证设备身份后前往学校登录", systemImage: "person.badge.key")
                     }
                 } footer: {
                     Text("如果学校网页提供通行密钥，请按系统提示操作。设备验证仅用于打开登录页，学校仍需验证你的身份。")
-                }
-                if store.school.busy {
-                    ProgressView("正在连接学校")
-                } else if submitted, let failure = store.school.failure {
-                    Label(failure.schoolMessage, systemImage: "exclamationmark.triangle")
-                        .accessibilityIdentifier("school.loginFailure")
                 }
             }
             .disabled(store.school.busy)

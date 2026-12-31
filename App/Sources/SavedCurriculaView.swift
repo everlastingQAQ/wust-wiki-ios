@@ -47,7 +47,8 @@ struct SavedCurriculaView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("离线培养方案管理")
+        .browsingText()
+        .navigationTitle("已下载的培养方案")
         .navigationBarTitleDisplayMode(.inline)
         .task { await store.refreshSaved() }
         .sheet(item: $reading) { file in
@@ -80,11 +81,11 @@ struct SavedCurriculaView: View {
                     }
                 }
             } label: {
-                DirectoryRow(title: title, subtitle: fileSize(item.bytes), symbol: "doc.text")
+                DirectoryRow(title: title, subtitle: fileSize(item.bytes), symbol: "doc.text.fill")
             }
             .disabled(!store.opening.isEmpty)
         } else {
-            DirectoryRow(title: "旧版目录文件", subtitle: fileSize(item.bytes), symbol: "doc")
+            DirectoryRow(title: "旧版目录文件", subtitle: fileSize(item.bytes), symbol: "doc.fill", tint: .gray)
         }
     }
 

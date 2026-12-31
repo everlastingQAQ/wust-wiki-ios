@@ -25,6 +25,7 @@ struct GuidesListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("校园手册")
         .directorySearch($query, prompt: "搜索标题或正文")
@@ -33,6 +34,7 @@ struct GuidesListView: View {
 
 struct GuideReaderView: View {
     let guide: GuideDocument
+    @Environment(\.pageMargin) private var margin
 
     private var sections: [Int] {
         guide.blocks.indices.filter { guide.blocks[$0].kind == .heading && guide.blocks[$0].level == 2 }
@@ -42,15 +44,11 @@ struct GuideReaderView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("可离线", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityIdentifier("guide.offline")
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(guide.description).font(.headline)
-                        if let date = guide.updated {
-                            Text("更新于 \(date)").font(.footnote).foregroundStyle(.secondary)
-                        }
+                        Notice(guide.updated.map { "可离线 · 更新于 \($0)" } ?? "可离线",
+                               symbol: "checkmark.circle.fill", tint: .green, font: .footnote)
+                            .accessibilityIdentifier("guide.offline")
                     }
                     Divider()
                     ForEach(guide.blocks.indices, id: \.self) { index in
@@ -61,7 +59,7 @@ struct GuideReaderView: View {
                     Text("学生整理，办理要求请以学校最新通知为准。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, margin)
                 .padding(.vertical, 16)
             }
             .navigationTitle(guide.title)
@@ -118,23 +116,22 @@ private struct GuideBlockView: View {
             let warning = block.tone == "warning"
             let tint: Color = warning ? .orange : .blue
             VStack(alignment: .leading, spacing: 8) {
-                Label(block.title ?? (warning ? "注意" : "提示"),
-                      systemImage: warning ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                    .font(.headline)
-                    .foregroundStyle(tint)
+                Notice(block.title ?? (warning ? "注意" : "提示"),
+                       symbol: warning ? "exclamationmark.triangle.fill" : "info.circle.fill",
+                       tint: tint, font: .headline)
                 Text(block.text ?? "").lineSpacing(4).textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+            .padding(16)
+            .background(Wash(tint: tint, light: 0.10, dark: 0.18), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         case .table:
             GuideTable(columns: block.columns ?? [], rows: block.rows ?? [])
         case .linkCard, .webFallback:
             if let url = block.url, let title = block.title {
                 WebsiteLink(title: block.kind == .webFallback ? "网页版 · \(title)" : title,
                             address: url, detail: block.text ?? "")
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
     }
@@ -157,11 +154,11 @@ private struct GuideTable: View {
                             }
                         }
                     }
-                    .padding(12)
+                    .padding(16)
                 }
             } else {
                 tableRow(columns).fontWeight(.semibold)
-                    .background(Color.accentColor.opacity(0.08))
+                    .background(Wash(tint: .accentColor, light: 0.08, dark: 0.16))
                 ForEach(rows.indices, id: \.self) { i in
                     Divider()
                     tableRow(rows[i])
@@ -171,7 +168,7 @@ private struct GuideTable: View {
         .font(.subheadline)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color(uiColor: .secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .textSelection(.enabled)
     }
 
@@ -181,7 +178,8 @@ private struct GuideTable: View {
                 Text(cells[i]).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
 }

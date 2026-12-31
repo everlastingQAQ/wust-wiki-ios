@@ -39,6 +39,7 @@ struct MajorsDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .browsingText()
         .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("本科专业")
         .directorySearch($query, prompt: "搜索学院、专业或简称")
