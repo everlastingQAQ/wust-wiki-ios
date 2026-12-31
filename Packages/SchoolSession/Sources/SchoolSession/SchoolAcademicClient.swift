@@ -15,13 +15,21 @@ enum SchoolResult: Sendable {
 }
 
 extension SchoolConnection {
+    func probe() async throws {
+        let source = try await academicPage(SchoolEndpoints.probe)
+        // Blank is the only documented success. Unknown content may be a portal
+        // change, so it cannot authorize access or prove that the session expired.
+        guard source.trimmed.isEmpty else { throw SchoolSyncError.unsupportedPortalResponse }
+    }
+
     func confirmAccount(_ expected: String) async throws {
         let document = try PortalHTML.parse(try await academicPage(SchoolEndpoints.identity))
         let profile = try document.one("table", id: "xjkpTable")
         let numbers = profile.descendants("td").compactMap { cell -> String? in
-            let text = cell.text.replacingOccurrences(of: "：", with: ":")
-            guard text.hasPrefix("学号:") else { return nil }
-            return String(text.dropFirst(3)).trimmed
+            let text = cell.inlineText
+            guard let colon = text.firstIndex(where: { $0 == ":" || $0 == "：" }),
+                  String(text[..<colon]).trimmed == "学号" else { return nil }
+            return String(text[text.index(after: colon)...]).trimmed
         }
         guard numbers.count == 1, let number = numbers.first, !number.isEmpty else {
             throw SchoolSyncError.unsupportedPortalResponse
@@ -44,17 +52,24 @@ extension SchoolConnection {
         guard jar.hasSession(for: url) else { throw SchoolSyncError.sessionExpired }
         let response = try await request(url, form: form, referer: referer)
         guard response.status == 200 else {
-            if let raw = response.header("Location"), let location = URL(string: raw, relativeTo: url),
-               location.host == SchoolEndpoints.authHost || location.host == "atrust.wust.edu.cn"
-                || location.path.lowercased().contains("/login") {
+            if let raw = response.header("Location"), let location = URL(string: raw, relativeTo: url)?.absoluteURL,
+               SchoolEndpoints.isLoginPage(location) {
                 throw SchoolSyncError.sessionExpired
             }
             throw SchoolSyncError.unsupportedPortalResponse
         }
+        let source = try Self.checkedAcademicContent(response)
+        guard jar.hasSession(for: url) else { throw SchoolSyncError.sessionExpired }
+        return source
+    }
+
+    static func checkedAcademicContent(_ response: SchoolHTTPResponse) throws -> String {
         let source = try response.text()
-        if source.range(of: #"<title[^>]*>[^<]*(?:登录|统一身份认证)|<input\b[^>]*\btype\s*=\s*["']?password|location(?:\.href)?\s*=\s*["']https://auth\.wust\.edu\.cn/(?:authserver|lyuapServer)/login"#,
-                        options: [.regularExpression, .caseInsensitive]) != nil || !jar.hasSession(for: url) {
-            throw SchoolSyncError.sessionExpired
+        let body = source.trimmed
+        if !body.isEmpty, !body.hasPrefix("{") {
+            let document = try PortalHTML.parse(source)
+            if document.isMaintenancePage { throw SchoolSyncError.serviceUnavailable }
+            if document.requiresLogin { throw SchoolSyncError.sessionExpired }
         }
         return source
     }

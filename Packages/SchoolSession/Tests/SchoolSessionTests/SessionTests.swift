@@ -17,6 +17,277 @@ private extension SchoolSessionActor {
 
 final class SessionTests: XCTestCase, @unchecked Sendable {
     private let term = "2026-2027-1"
+    private let callback = "https://bkjx.wust.edu.cn/jsxsd/?ticket=ST-renewal"
+
+    private var verified: MockVerification {
+        MockVerification(.completed(cookies: [casCookie(), schoolCookie("original")]))
+    }
+
+    func testInertLoginMarkupKeepsCredentials() async throws {
+        let snippets = [
+            "<!-- <input type='password'> -->",
+            "<script>function logout() { window.location.href='https://auth.wust.edu.cn/authserver/login'; }</script>",
+            "<template><form><input type=password></form></template>",
+            "<script type='text/template'>location.replace('/jsxsd/login')</script>"
+        ]
+        for snippet in snippets {
+            let network = MockHTTPTransport([.page(""), .page(fixture("timetable") + snippet), .page("<p>假期</p>")])
+            let store = InMemoryCredentialStore()
+            let actor = session(network, store: store, verification: verified)
+            let scope = try await actor.loginInteractively()
+            let terms = try await actor.fetchTerms(scope: scope)
+            let requests = await network.requests
+            XCTAssertEqual(terms.count, 2)
+            XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe, SchoolEndpoints.timetable, SchoolEndpoints.calendar])
+            XCTAssertNotNil(store.load(for: scope))
+        }
+    }
+
+    func testReadRenewalRediscoversFormAndRechecksTypedAccount() async throws {
+        let account = "<table id=xjkpTable><tr><td>学号：<span>test</span></td></tr></table>"
+        let query = fixture("grade-query")
+        for matches in [true, false] {
+            let network = MockHTTPTransport([
+                .page("<div id=slider></div>"), .page(""), .page(account),
+                .page(query), .page("<form><input type=password></form>"), .redirect(callback),
+                .page("", cookie: "JSESSIONID=renewed; Path=/jsxsd"), .page(""),
+                .page(matches ? account : account.replacingOccurrences(of: "test", with: "different")),
+                .page(query.replacingOccurrences(of: "synthetic", with: "new-field")), .page(fixture("grades"))
+            ])
+            let store = InMemoryCredentialStore()
+            let actor = session(network, store: store, verification: verified)
+            let scope = try await actor.login(username: "test", password: "sample")
+            if matches {
+                let result = try await actor.fetchGrades(scope: scope)
+                XCTAssertEqual(result.entries.count, 5)
+                let snapshot = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)
+                XCTAssertTrue(snapshot.contains("renewed"))
+                XCTAssertFalse(snapshot.contains("original"))
+                XCTAssertFalse(snapshot.contains("ST-renewal"))
+            } else {
+                await expectFailure(.sessionExpired) { _ = try await actor.fetchGrades(scope: scope) }
+                XCTAssertNil(store.load(for: scope))
+            }
+            let requests = await network.requests
+            XCTAssertEqual(requests.count, matches ? 11 : 9)
+            XCTAssertEqual(requests[5].url, SchoolEndpoints.login)
+            XCTAssertEqual(requests[5].headers["Cookie"], "CASTGC=synthetic-cas")
+            XCTAssertNil(requests[6].headers["Cookie"])
+            XCTAssertEqual(requests[7].url, SchoolEndpoints.probe)
+            XCTAssertEqual(requests[8].url, SchoolEndpoints.identity)
+            XCTAssertEqual(requests[8].headers["Cookie"], "JSESSIONID=renewed")
+            if matches {
+                XCTAssertEqual(requests.suffix(2).map(\.url), [SchoolEndpoints.gradeQuery, SchoolEndpoints.gradeList])
+                let body = String(decoding: try XCTUnwrap(requests.last?.body), as: UTF8.self)
+                XCTAssertTrue(body.hasPrefix("csrf=new-field&"))
+            }
+        }
+    }
+
+    func testReadRecoveryRespectsScopeAndStorage() async throws {
+        for switchAccount in [true, false] {
+            let gate = ResponseGate()
+            let network = MockHTTPTransport { [callback] request, _ in
+                if request.url == SchoolEndpoints.timetable { return .init(status: 401) }
+                if request.url == SchoolEndpoints.login {
+                    await gate.pause()
+                    return .redirect(callback)
+                }
+                return .page("")
+            }
+            let store = InMemoryCredentialStore()
+            let actor = session(network, store: store, verification: verified)
+            let old = try await actor.loginInteractively()
+            let pending = Task { try await actor.fetchTerms(scope: old) }
+            await gate.waitForRequest()
+            let expected: SchoolSessionState
+            if switchAccount {
+                let next = try await actor.loginInteractively()
+                XCTAssertNotEqual(next, old)
+                expected = .authenticated(next)
+            } else {
+                try await actor.logout()
+                expected = .signedOut
+            }
+            await gate.resume()
+            await expectFailure(.cancelled) { _ = try await pending.value }
+            let requests = await network.requests
+            let state = await actor.state
+            XCTAssertFalse(requests.contains { $0.url.absoluteString == callback })
+            XCTAssertEqual(state, expected)
+            XCTAssertNil(store.load(for: old))
+        }
+
+        let locked = LockedCredentialStore()
+        let network = MockHTTPTransport([
+            .page(""), .init(status: 401), .redirect(callback),
+            .page("", cookie: "JSESSIONID=renewed; Path=/jsxsd"), .page(""),
+            .page(fixture("timetable")), .page("")
+        ])
+        let actor = SchoolSessionActor(client: SchoolAuthClient(transport: network, verification: verified), credentials: locked)
+        let scope = try await actor.loginInteractively()
+        let before = try locked.load(for: scope)
+        locked.setLocked(true)
+        await expectFailure(.storageFailure) { _ = try await actor.fetchTerms(scope: scope) }
+        locked.setLocked(false)
+        XCTAssertEqual(try locked.load(for: scope), before)
+    }
+
+    func testCancelledRecoveryCannotRedeemOrSave() async throws {
+        let gate = ResponseGate()
+        let network = MockHTTPTransport { [callback] request, _ in
+            if request.url == SchoolEndpoints.timetable { return .init(status: 401) }
+            if request.url == SchoolEndpoints.login {
+                await gate.pause()
+                return .redirect(callback)
+            }
+            return .page("")
+        }
+        let store = InMemoryCredentialStore()
+        let actor = session(network, store: store, verification: verified)
+        let scope = try await actor.loginInteractively()
+        let saved = store.load(for: scope)
+        let read = Task { try await actor.fetchTerms(scope: scope) }
+        await gate.waitForRequest()
+        read.cancel()
+        await gate.resume()
+        await expectFailure(.cancelled) { _ = try await read.value }
+        let requests = await network.requests
+        let state = await actor.state
+        XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe, SchoolEndpoints.timetable, SchoolEndpoints.login])
+        XCTAssertEqual(state, .authenticated(scope))
+        XCTAssertEqual(store.load(for: scope), saved)
+    }
+
+    func testConcurrentQueriesWaitForValidatedRenewal() async throws {
+        let gate = ResponseGate()
+        let network = MockHTTPTransport { [callback] request, index in
+            switch request.url {
+            case SchoolEndpoints.timetable where index == 1: return .redirect("/jsxsd/login")
+            case SchoolEndpoints.login:
+                await gate.pause()
+                return .redirect(callback)
+            case SchoolEndpoints.timetable: return .page(fixture("timetable"))
+            case SchoolEndpoints.gradeQuery: return .page(fixture("grade-query"))
+            case SchoolEndpoints.gradeList: return .page(fixture("grades"))
+            default:
+                return request.url.absoluteString == callback
+                    ? .page("", cookie: "JSESSIONID=verified; Path=/jsxsd") : .page("")
+            }
+        }
+        let actor = session(network, verification: verified)
+        let scope = try await actor.loginInteractively()
+        let read = Task { try await actor.fetchTerms(scope: scope) }
+        await gate.waitForRequest()
+        let grades = try await actor.joinThenRelease(gate)
+        let terms = try await read.value
+        XCTAssertEqual(grades.entries.count, 5)
+        XCTAssertEqual(terms.count, 2)
+        let requests = await network.requests
+        XCTAssertEqual(requests.suffix(5).map(\.url), [SchoolEndpoints.probe, SchoolEndpoints.timetable,
+                                                     SchoolEndpoints.calendar, SchoolEndpoints.gradeQuery,
+                                                     SchoolEndpoints.gradeList])
+        XCTAssertTrue(requests.suffix(5).allSatisfy { $0.headers["Cookie"] == "JSESSIONID=verified" })
+    }
+
+    func testTransientRenewalFailureDoesNotInstallCandidate() async throws {
+        let store = InMemoryCredentialStore()
+        let network = MockHTTPTransport([
+            .page(""), .init(status: 401), .redirect(callback),
+            .page("", cookie: "JSESSIONID=unverified; Path=/jsxsd"), .init(status: 503),
+            .page(fixture("timetable")), .page("")
+        ])
+        let actor = session(network, store: store, verification: verified)
+        let scope = try await actor.loginInteractively()
+        let before = store.load(for: scope)
+        await expectFailure(.networkFailure) { _ = try await actor.fetchTerms(scope: scope) }
+        XCTAssertEqual(store.load(for: scope), before)
+        _ = try await actor.fetchTerms(scope: scope)
+        let requests = await network.requests
+        XCTAssertEqual(requests.filter { $0.url == SchoolEndpoints.login }.count, 1)
+        XCTAssertTrue(requests.suffix(2).allSatisfy { $0.headers["Cookie"] == "JSESSIONID=original" })
+    }
+
+    func testRenewedLoginSurvivesASeparateQueryParseError() async throws {
+        let store = InMemoryCredentialStore()
+        let network = MockHTTPTransport([
+            .page(""), .init(status: 401), .redirect(callback),
+            .page("", cookie: "JSESSIONID=verified; Path=/jsxsd"), .page(""), .page("<frameset></frameset>")
+        ])
+        let actor = session(network, store: store, verification: verified)
+        let scope = try await actor.loginInteractively()
+        await expectFailure(.parseFailure) { _ = try await actor.fetchTerms(scope: scope) }
+        let next = MockHTTPTransport([.page(fixture("timetable")), .page("")])
+        let restored = session(next, store: store)
+        try await restored.restore(scope)
+        _ = try await restored.fetchTerms(scope: scope)
+        let requests = await next.requests
+        XCTAssertEqual(requests.first?.headers["Cookie"], "JSESSIONID=verified")
+    }
+
+    func testReadRenewalIsBoundedAndDoesNotSurviveRestore() async throws {
+        let store = InMemoryCredentialStore()
+        let initial = session(MockHTTPTransport([.page("")]), store: store, verification: verified)
+        let saved = try await initial.loginInteractively()
+        let cold = MockHTTPTransport([.init(status: 401)])
+        let restored = session(cold, store: store)
+        try await restored.restore(saved)
+        await expectFailure(.sessionExpired) { _ = try await restored.fetchTerms(scope: saved) }
+        let coldRequests = await cold.requests
+        XCTAssertEqual(coldRequests.map(\.url), [SchoolEndpoints.timetable])
+
+        let network = MockHTTPTransport([
+            .page(""), .redirect("/jsxsd/login"), .redirect(callback),
+            .page("", cookie: "JSESSIONID=renewed; Path=/jsxsd"), .page(""),
+            .page("<script>location.replace('/jsxsd/login')</script>")
+        ])
+        let actor = session(network, store: store, verification: verified)
+        let scope = try await actor.loginInteractively()
+        await expectFailure(.sessionExpired) { _ = try await actor.fetchTerms(scope: scope) }
+        let requests = await network.requests
+        XCTAssertEqual(requests.filter { $0.url == SchoolEndpoints.login }.count, 1)
+        XCTAssertEqual(requests.filter { $0.url == SchoolEndpoints.timetable }.count, 2)
+        XCTAssertNil(store.load(for: scope))
+    }
+
+    func testReadAvailabilityOrFormatErrorsDoNotEraseLogin() async throws {
+        let cases: [(SchoolHTTPResponse, SchoolSyncError)] = [
+            (.page("<title>系统维护中</title>"), .serviceUnavailable), (.init(status: 429), .rateLimited),
+            (.init(status: 503), .networkFailure), (.redirect("/jsxsd/framework/xsMain_new.jsp"), .unsupportedPortalResponse),
+            (.page("<frameset><frame src='/jsxsd/framework/main.jsp'></frameset>"), .parseFailure),
+            (.init(body: Data([0xbd, 0xcc, 0xce, 0xf1])), .parseFailure)
+        ]
+        for (response, failure) in cases {
+            let network = MockHTTPTransport([.page(""), response])
+            let store = InMemoryCredentialStore()
+            let actor = session(network, store: store, verification: verified)
+            let scope = try await actor.loginInteractively()
+            let snapshot = store.load(for: scope)
+            await expectFailure(failure) { _ = try await actor.fetchTerms(scope: scope) }
+            let state = await actor.state
+            let requests = await network.requests
+            XCTAssertEqual(state, .authenticated(scope))
+            XCTAssertEqual(store.load(for: scope), snapshot)
+            XCTAssertEqual(requests.count, 2)
+        }
+    }
+
+    func testRestoreStillRejectsSingleMalformedCookieAlongsideValidSession() async throws {
+        struct Snapshot: Encodable {
+            let scope: SchoolAccountScope
+            let cookies: [SchoolCookie]
+        }
+        let scope = SchoolAccountScope(generation: 1)
+        for cookie in [SchoolCookie(name: "CASTGC", value: "bad,value", host: SchoolEndpoints.authHost),
+                       SchoolCookie(name: "route", value: "server", host: SchoolEndpoints.academicHost)] {
+            let store = InMemoryCredentialStore()
+            let saved = Snapshot(scope: scope, cookies: [schoolCookie(), cookie])
+            store.save(try JSONEncoder().encode(saved), for: scope)
+            let actor = session(MockHTTPTransport([]), store: store)
+            await expectFailure(.sessionExpired) { try await actor.restore(scope) }
+            XCTAssertNil(store.load(for: scope))
+        }
+    }
 
     func testFailedCredentialRemovalRevokesImmediatelyAndRetriesBeforeNextLogin() async throws {
         let credentials = LockedCredentialStore()

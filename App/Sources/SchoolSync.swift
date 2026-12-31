@@ -19,9 +19,16 @@ final class SchoolAccount {
     fileprivate(set) var failure: SchoolSyncError?
     fileprivate var operation: UUID?
     fileprivate var clearing = false
+    private var loginAttempt = false
     var selectedTerm: String?
 
     var busy: Bool { operation != nil }
+    var failureMessage: String? {
+        guard let failure else { return nil }
+        if scope != nil { return "教务账号已登录，同步未完成。" + failure.schoolMessage }
+        return loginAttempt ? failure.schoolLoginMessage : failure.schoolMessage
+    }
+
     var scope: SchoolAccountScope? {
         if case .authenticated(let scope) = state { return scope }
         return nil
@@ -47,15 +54,18 @@ final class SchoolAccount {
         }
     }
 
-    fileprivate func begin() -> UUID {
+    fileprivate func begin(login: Bool = false) -> UUID {
         let token = UUID()
         operation = token
+        loginAttempt = login
         failure = nil
         return token
     }
 
     fileprivate func check(_ token: UUID, scope: SchoolAccountScope? = nil) throws {
-        guard operation == token, scope == nil || self.scope == scope else { throw SchoolSyncError.cancelled }
+        guard !Task.isCancelled, operation == token, scope == nil || self.scope == scope else {
+            throw SchoolSyncError.cancelled
+        }
     }
 
     fileprivate func finish(_ token: UUID) {
@@ -120,7 +130,7 @@ extension AppStore {
         if school.state != .signedOut {
             guard await logoutSchool() else { return false }
         }
-        let token = school.begin()
+        let token = school.begin(login: true)
         school.state = .authenticating
         defer { school.finish(token) }
         do {
@@ -137,8 +147,7 @@ extension AppStore {
             try school.check(token)
             school.state = .authenticated(scope)
             await log(.schoolLogin)
-            try school.check(token, scope: scope)
-            return true
+            return school.operation == token && school.scope == scope
         } catch {
             guard school.operation == token else { return false }
             school.reset()
@@ -222,7 +231,7 @@ extension AppStore {
         guard school.operation == token, school.scope == scope else { return }
         let failure = error as? SchoolSyncError ?? .storageFailure
         school.failure = failure
-        if failure == .sessionExpired || state == .expired(scope) {
+        if state == .expired(scope) {
             school.state = .expired(scope)
             school.grades = nil
             school.gradeSync = nil

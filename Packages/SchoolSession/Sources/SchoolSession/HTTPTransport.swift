@@ -3,6 +3,13 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Use the same mobile identity for the school page and subsequent native requests.
+public enum SchoolHTTPIdentity {
+    public static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    public static let acceptLanguage = "zh-CN,zh;q=0.9"
+}
+
 public struct SchoolHTTPRequest: Sendable, CustomStringConvertible {
     public let url: URL
     public let method: String
@@ -13,7 +20,8 @@ public struct SchoolHTTPRequest: Sendable, CustomStringConvertible {
     init(url: URL, form: [String: String]? = nil, cookie: String? = nil, referer: URL? = nil) {
         self.url = url
         method = form == nil ? "GET" : "POST"
-        var fields = ["Accept": "text/html, application/json", "Cache-Control": "no-store"]
+        var fields = ["Accept": "text/html, application/json", "Cache-Control": "no-store",
+                      "User-Agent": SchoolHTTPIdentity.userAgent, "Accept-Language": SchoolHTTPIdentity.acceptLanguage]
         if let cookie, !cookie.isEmpty { fields["Cookie"] = cookie }
         if let referer { fields["Referer"] = referer.absoluteString }
         if let form {
@@ -134,10 +142,41 @@ enum SchoolEndpoints {
         }
     }
 
-    static func isCallback(_ url: URL) -> Bool {
-        guard allowed(url), url.host == academicHost, url.path(percentEncoded: true) == service.path(percentEncoded: true),
+    static func callbackTicket(_ url: URL) -> String? {
+        guard allowed(url), url.host == academicHost, url.port == service.port,
+              url.path(percentEncoded: true) == service.path(percentEncoded: true),
               let items = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems,
-              items.count == 1, items[0].name == "ticket", let value = items[0].value else { return false }
-        return value.wholeMatch(of: /ST-[A-Za-z0-9._~-]+/) != nil
+              items.count == 1, items[0].name == "ticket", let value = items[0].value,
+              value.utf8.count <= 2048, value.wholeMatch(of: /ST-[A-Za-z0-9._~-]+/) != nil,
+              url.query(percentEncoded: true) == "ticket=" + value else { return nil }
+        return value
+    }
+
+    static func isCASLogin(_ url: URL) -> Bool {
+        guard allowed(url), url.host == authHost, url.path == login.path else { return false }
+        return url.query == nil || URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ==
+            URLComponents(url: login, resolvingAgainstBaseURL: false)?.queryItems
+    }
+
+    // Only these landing pages can follow a ticket. Never turn a server-supplied
+    // Location into an arbitrary authenticated portal action.
+    static func isAcademicLanding(_ url: URL) -> Bool {
+        guard allowed(url), url.host == academicHost, url.query == nil else { return false }
+        return ["/jsxsd/", "/jsxsd/framework/main.jsp", "/jsxsd/framework/xsMain.jsp",
+                "/jsxsd/framework/xsMain_new.jsp"].contains(url.path(percentEncoded: true))
+    }
+
+    static func isLoginPage(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil else { return false }
+        let path = url.path.lowercased().prefix { $0 != ";" }
+        switch url.host {
+        case authHost: return ["/authserver/login", "/lyuapserver/login"].contains(String(path))
+        case academicHost:
+            return path == "/jsxsd/sso.jsp" || path == "/jsxsd/login"
+                || path.hasPrefix("/jsxsd/login.") || path.hasPrefix("/jsxsd/login/")
+        case "atrust.wust.edu.cn": return true
+        default: return false
+        }
     }
 }

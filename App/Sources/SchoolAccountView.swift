@@ -3,6 +3,15 @@ import SwiftUI
 import WikiCore
 
 extension SchoolSyncError {
+    var schoolLoginMessage: String {
+        switch self {
+        case .sessionExpired: "未能确认教务会话。请使用学校网页登录，进入教务系统后再轻点“完成”。"
+        case .parseFailure, .unsupportedPortalResponse: "暂时无法确认教务登录状态，请在学校网页核对后重试。"
+        case .storageFailure: "未能在本机保存教务会话。请解锁设备并检查存储空间后重试。"
+        default: schoolMessage
+        }
+    }
+
     var schoolMessage: String {
         switch self {
         case .invalidCredentials: "账号或密码未通过验证，请核对后重试。"
@@ -10,6 +19,7 @@ extension SchoolSyncError {
         case .challengeCancelled, .cancelled: "已取消本次操作。"
         case .sessionExpired: "会话过期，请重新登录。"
         case .networkFailure: "暂时无法连接学校服务，请稍后重试。"
+        case .serviceUnavailable: "学校系统正在维护或暂停服务，请稍后重试。"
         case .parseFailure: "部分教务数据无法读取，请重新同步或前往教务系统核对。"
         case .rateLimited: "学校暂时限制了请求次数，请稍后再试。"
         case .unsupportedPortalResponse: "学校页面或学期选项已变化，请到教务系统核对。"
@@ -61,8 +71,8 @@ struct SchoolAccountView: View {
             .padding(.vertical, 2)
             .separatorAtContentEdge()
             .sheet(isPresented: $login) { SchoolLoginSheet(store: store, campus: campus) }
-            if let failure = account.failure, failure != .sessionExpired {
-                Notice(failure.schoolMessage, font: .footnote)
+            if let message = account.failureMessage, account.failure != .sessionExpired || account.state == .signedOut {
+                Notice(message, font: .footnote)
             }
             if account.scope != nil {
                 if !account.terms.isEmpty { termPicker }

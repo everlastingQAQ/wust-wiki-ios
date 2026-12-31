@@ -65,6 +65,10 @@ func schoolCookie(_ value: String = "FAKE_SECRET_COOKIE_12345") -> SchoolCookie 
     SchoolCookie(name: "JSESSIONID", value: value, host: "bkjx.wust.edu.cn", path: "/jsxsd")
 }
 
+func casCookie() -> SchoolCookie {
+    SchoolCookie(name: "CASTGC", value: "synthetic-cas", host: "auth.wust.edu.cn", path: "/authserver")
+}
+
 struct MockEncryption: CASPasswordEncrypting {
     func encrypt(_ plaintext: Data, key: Data, iv: Data) throws -> Data {
         guard iv.count == 16, plaintext.count > 64, key == Data("0123456789abcdef".utf8) else {

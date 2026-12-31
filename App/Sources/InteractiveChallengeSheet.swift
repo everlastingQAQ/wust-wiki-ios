@@ -69,7 +69,7 @@ struct InteractiveChallengeSheet: View {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(browser.host ?? "auth.wust.edu.cn", systemImage: "lock.fill").font(.subheadline.bold())
-                    Text(browser.failed ? "学校页面未能打开。请取消后重试。" : instruction + "进入教务系统后，轻点“完成”。")
+                    Text(browser.page.hint ?? (instruction + "进入教务系统后，轻点“完成”。"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,11 +87,12 @@ struct InteractiveChallengeSheet: View {
                     Button("完成") {
                         completing = true
                         Task {
-                            let cookies = await browser.sessionCookies()
+                            defer { completing = false }
+                            guard let cookies = await browser.sessionCookies() else { return }
                             handler.resolve(prompt.id, with: .completed(cookies: cookies))
                         }
                     }
-                    .disabled(!browser.canConfirm || completing)
+                    .disabled(!browser.page.canConfirm || completing)
                 }
             }
         }
@@ -111,12 +112,58 @@ private struct SchoolBrowserView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {}
 }
 
+/// A reload can finish at exactly the same URL while WebKit is enumerating cookies.
+struct VerificationPage {
+    struct Landing: Equatable {
+        let id = UUID()
+        let url: URL
+    }
+
+    private(set) var landing: Landing?
+    private(set) var hint: String?
+    var canConfirm: Bool { landing != nil }
+
+    mutating func start() {
+        landing = nil
+        hint = nil
+    }
+
+    mutating func finish(at url: URL?) {
+        start()
+        guard let url else { return }
+        if SchoolAuthClient.canFinishVerification(at: url) {
+            landing = Landing(url: url)
+        } else if url.host == "bkjx.wust.edu.cn" {
+            hint = "请完成学校登录并等待跳转。已登录时，可打开教务系统中的课表页面再轻点“完成”。"
+        }
+    }
+
+    mutating func fail() {
+        landing = nil
+        hint = "学校页面未能打开。请取消后重试。"
+    }
+
+    mutating func confirm(_ expected: Landing, at url: URL?, cookies: [SchoolCookie]) -> [SchoolCookie]? {
+        guard landing == expected else { return nil }
+        guard url == expected.url else {
+            start()
+            return nil
+        }
+        guard let valid = SchoolAuthClient.verificationCookies(cookies) else {
+            hint = "尚未收到学校登录会话。请在本页完成登录，等教务系统加载后再轻点“完成”。"
+            return nil
+        }
+        start()
+        return valid
+    }
+}
+
 @MainActor
-private final class VerificationBrowser: NSObject, ObservableObject, WKNavigationDelegate {
+final class VerificationBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     let webView: WKWebView
     @Published private(set) var host: String?
-    @Published private(set) var canConfirm = false
-    @Published private(set) var failed = false
+    @Published private(set) var page = VerificationPage()
+    private var activeNavigation: WKNavigation?
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -124,6 +171,7 @@ private final class VerificationBrowser: NSObject, ObservableObject, WKNavigatio
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.navigationDelegate = self
+        webView.customUserAgent = SchoolHTTPIdentity.userAgent
         webView.allowsLinkPreview = false
     }
 
@@ -138,16 +186,32 @@ private final class VerificationBrowser: NSObject, ObservableObject, WKNavigatio
             if let value = HTTPCookie(properties: properties) { await storage.setCookie(value) }
         }
         guard !Task.isCancelled else { return }
-        webView.load(URLRequest(url: prompt.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        webView.load(Self.loginRequest(prompt.url))
     }
 
-    func sessionCookies() async -> [SchoolCookie] {
-        guard canConfirm, webView.url?.host == "bkjx.wust.edu.cn" else { return [] }
-        return await withCheckedContinuation { continuation in
+    static func loginRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(SchoolHTTPIdentity.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(SchoolHTTPIdentity.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        return request
+    }
+
+    func sessionCookies() async -> [SchoolCookie]? {
+        guard let landing = page.landing else { return nil }
+        guard landing.url == webView.url else {
+            page.start()
+            return nil
+        }
+        let cookies = await cookieSnapshot()
+        guard !Task.isCancelled else { return nil }
+        return page.confirm(landing, at: webView.url, cookies: cookies)
+    }
+
+    func cookieSnapshot() async -> [SchoolCookie] {
+        await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { items in
-                let cookies: [SchoolCookie] = items.compactMap { item in
-                    let host = item.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                    guard ["auth.wust.edu.cn", "bkjx.wust.edu.cn"].contains(host) else { return nil }
+                let cookies = items.map { item in
+                    let host = item.domain.hasPrefix(".") ? String(item.domain.dropFirst()) : item.domain
                     return SchoolCookie(name: item.name, value: item.value, host: host,
                                         path: item.path, expires: item.expiresDate)
                 }
@@ -158,26 +222,50 @@ private final class VerificationBrowser: NSObject, ObservableObject, WKNavigatio
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url, SchoolAuthClient.allowsVerificationNavigation(to: url) else {
-            if navigationAction.targetFrame?.isMainFrame == true { failed = true }
+            if navigationAction.targetFrame?.isMainFrame == true { navigationFailed() }
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard navigationResponse.isForMainFrame else { return .allow }
+        guard let response = navigationResponse.response as? HTTPURLResponse, response.statusCode == 200,
+              let url = response.url, SchoolAuthClient.allowsVerificationNavigation(to: url) else {
+            navigationFailed()
             return .cancel
         }
         return .allow
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        canConfirm = false
-        failed = false
+        activeNavigation = navigation
+        page.start()
         host = webView.url?.host
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === activeNavigation else { return }
+        activeNavigation = nil
         host = webView.url?.host
-        canConfirm = host == "bkjx.wust.edu.cn"
+        page.finish(at: webView.url)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        failed = true
-        canConfirm = false
+        if activeNavigation == nil || navigation === activeNavigation { navigationFailed() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        if activeNavigation == nil || navigation === activeNavigation { navigationFailed() }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        navigationFailed()
+    }
+
+    private func navigationFailed() {
+        activeNavigation = nil
+        page.fail()
     }
 }
 

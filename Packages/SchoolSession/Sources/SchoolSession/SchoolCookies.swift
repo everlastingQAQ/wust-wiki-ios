@@ -29,10 +29,12 @@ public struct SchoolCookie: Codable, Sendable, Equatable, CustomStringConvertibl
 
     var valid: Bool {
         [SchoolEndpoints.authHost, SchoolEndpoints.academicHost].contains(host)
-            && path.hasPrefix("/") && !path.contains("\n") && !path.contains("\r")
+            && (expires?.timeIntervalSinceReferenceDate.isFinite ?? true)
+            && path.hasPrefix("/") && path.utf8.count <= 2048
+            && path.utf8.allSatisfy { (33...126).contains($0) && $0 != 59 && $0 != 92 }
             && name.utf8.count <= 256 && name.wholeMatch(of: /[a-zA-Z0-9_.$~-]+/) != nil
             && value.utf8.count <= 8192
-            && value.utf8.allSatisfy { (33...126).contains($0) && $0 != 59 && $0 != 44 }
+            && value.utf8.allSatisfy { (33...126).contains($0) && $0 != 34 && $0 != 44 && $0 != 59 && $0 != 92 }
     }
 
     func applies(to url: URL, now: Date) -> Bool {
@@ -44,6 +46,26 @@ public struct SchoolCookie: Codable, Sendable, Equatable, CustomStringConvertibl
 
 struct SchoolCookieJar: Sendable {
     private(set) var cookies: [SchoolCookie] = []
+
+    // WebKit returns a full snapshot, including preferences and obsolete cookies.
+    // Import into an empty jar so a cookie deleted in the browser stays deleted.
+    static func browserSnapshot(_ items: [SchoolCookie], now: Date = Date()) throws -> Self {
+        var jar = Self()
+        try jar.merge(items.filter(\.valid), now: now)
+        return jar
+    }
+
+    var hasLoginCandidate: Bool {
+        hasSession(for: SchoolEndpoints.probe) || hasSession(for: SchoolEndpoints.login)
+    }
+
+    func authOnly() throws -> Self {
+        var clean = Self()
+        let now = Date()
+        try clean.merge(cookies.filter { $0.applies(to: SchoolEndpoints.login, now: now) }, now: now)
+        guard clean.hasSession(for: SchoolEndpoints.login, now: now) else { throw SchoolSyncError.sessionExpired }
+        return clean
+    }
 
     func hasSession(for url: URL, now: Date = Date()) -> Bool {
         cookies.contains { $0.isSessionIdentifier && $0.applies(to: url, now: now) }

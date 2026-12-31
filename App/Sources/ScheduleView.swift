@@ -199,8 +199,8 @@ struct ScheduleView: View {
     @ViewBuilder private func content(in space: CGSize) -> some View {
         let courses = store.courses
         VStack(alignment: .leading, spacing: Metrics.cardSpacing) {
-            if let failure = store.school.failure, store.school.state != .signedOut, !store.school.busy {
-                Notice(failure.schoolMessage).cardRow().card()
+            if let message = store.school.failureMessage, store.school.state != .signedOut, !store.school.busy {
+                Notice(message).cardRow().card()
             }
             if currentWeek == nil { TermNotice(week: store.teachingWeek) { route = .terms } }
             if courses.isEmpty {

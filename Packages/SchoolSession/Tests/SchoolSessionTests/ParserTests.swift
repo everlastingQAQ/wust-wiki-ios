@@ -7,6 +7,50 @@ import XCTest
 final class ParserTests: XCTestCase {
     private let term = "2026-2027-1"
 
+    func testStructuralLoginDetectionIgnoresInertMarkup() throws {
+        let login = "<form action='/jsxsd/login'><input type=password></form>"
+        let redirect = "top.location.href='https://auth.wust.edu.cn/authserver/login';"
+        for source in [
+            "<!-- \(login) -->", "<template>\(login)</template>", "<div hidden>\(login)</div>",
+            "<noscript>\(login)</noscript>", "<form style='display: none'><input type=password></form>",
+            "<form action='/jsxsd/preferences'><input type=password></form>",
+            "<form><input type=password disabled></form>", "<title>教务系统登录记录</title>",
+            "<script>function logout() { \(redirect) }</script>", "<script>// \(redirect)</script>",
+            "<script>const template = \"\(redirect)\";</script>", "<script type='text/template'>\(redirect)</script>",
+            "<script src='/example.js'>\(redirect)</script>", "<script>location='/jsxsd/framework/main.jsp'</script>",
+            "<script>location='https://auth.wust.edu.cn.invalid/authserver/login'</script>"
+        ] {
+            XCTAssertFalse(try PortalHTML.parse(source).requiresLogin, source)
+        }
+        for source in [
+            login, fixture("login"), "<title>武汉科技大学统一身份认证</title>", "<title>登录 - 教务系统</title>",
+            "<script>\(redirect)</script>", "<script>location = '/jsxsd/login.jsp';</script>",
+            "<script type='text/javascript'> window.location.replace(\"/jsxsd/sso.jsp\"); </script>",
+            "<script>parent.location.assign('https://auth.wust.edu.cn/lyuapServer/login')</script>"
+        ] {
+            XCTAssertTrue(try PortalHTML.parse(source).requiresLogin, source)
+        }
+    }
+
+    func testLoginAndSyncFailIndependently() throws {
+        let timetable = fixture("timetable")
+        let optional = timetable.replacingOccurrences(of: "<select name=\"xnxq01id\">",
+            with: "<select name=\"xnxq01id\"><option value=''>请选择</option>")
+        XCTAssertEqual(try SchoolParsers.terms(optional), try SchoolParsers.terms(timetable))
+        let repeated = timetable.replacingOccurrences(of: "</form>", with: "<input type=hidden name=csrf></form>")
+        XCTAssertThrowsError(try SchoolParsers.terms(repeated)) {
+            XCTAssertEqual($0 as? SchoolSyncError, .unsupportedPortalResponse)
+        }
+        XCTAssertThrowsError(try SchoolHTTPResponse(body: Data([0xbd, 0xcc, 0xce, 0xf1])).text()) {
+            XCTAssertEqual($0 as? SchoolSyncError, .parseFailure)
+        }
+        let frames = "<frameset><frame src='/jsxsd/framework/xsMain_new.jsp'></frameset>"
+        XCTAssertFalse(try PortalHTML.parse(frames).requiresLogin)
+        XCTAssertThrowsError(try SchoolParsers.terms(frames))
+        XCTAssertThrowsError(try SchoolParsers.calendar("<li id=li_showWeek>第?周</li>", termId: term, on: .distantPast))
+        XCTAssertThrowsError(try SchoolParsers.grades(fixture("grades").replacingOccurrences(of: "</table>", with: "")))
+    }
+
     func testTermPickerAndCalendarMarkup() throws {
         let terms = try SchoolParsers.terms(fixture("timetable"))
         XCTAssertEqual(terms.map(\.id), ["2026-2027-2", term])

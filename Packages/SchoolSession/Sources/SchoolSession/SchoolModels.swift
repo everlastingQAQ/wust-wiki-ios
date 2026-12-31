@@ -67,7 +67,7 @@ public struct SchoolSyncedGrades: Sendable, Equatable {
 
 public enum SchoolSyncError: Error, Equatable, Sendable {
     case invalidCredentials, challengeRequired, challengeCancelled, sessionExpired
-    case networkFailure, parseFailure, rateLimited, unsupportedPortalResponse, cancelled
+    case networkFailure, parseFailure, rateLimited, serviceUnavailable, unsupportedPortalResponse, cancelled
     case storageFailure
 
     static func sanitized(_ error: any Error) -> Self {

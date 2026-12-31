@@ -82,7 +82,7 @@ struct GPACalculatorView: View {
                             }
                         }
                         .disabled(store.school.busy)
-                        if let failure = store.school.failure { Notice(failure.schoolMessage) }
+                        if let message = store.school.failureMessage { Notice(message) }
                     }
                 } footer: {
                     if schoolMode { Text("教务成绩只读，仅在本次运行中保留。两种来源分别试算，不会重复计入。") }

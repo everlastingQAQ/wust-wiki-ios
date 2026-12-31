@@ -72,6 +72,134 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(requests.first?.headers["Cookie"], "JSESSIONID=FAKE_SECRET_COOKIE_12345")
     }
 
+    func testBrowserImportIgnoresInvalidPreference() async throws {
+        let host = SchoolEndpoints.academicHost
+        let invalid = [
+            SchoolCookie(name: "pref+v", value: "prefs", host: host),
+            SchoolCookie(name: "pref", value: "one,two", host: host),
+            SchoolCookie(name: "SESSION", value: "a", host: "wust.edu.cn"),
+            SchoolCookie(name: "SESSION", value: "b", host: host, path: "relative"),
+            SchoolCookie(name: "SESSION", value: "c", host: host, path: "/jsxsd\n"),
+            SchoolCookie(name: "SESSION", value: "d", host: host, expires: .distantPast),
+            schoolCookie("a\r\nInvalid: yes"), schoolCookie("bad;value"), schoolCookie("非 ASCII")
+        ]
+        let route = SchoolCookie(name: "route", value: "server", host: host)
+        let network = MockHTTPTransport([.page("")])
+        let store = InMemoryCredentialStore()
+        let handler = MockVerification(.completed(cookies: [schoolCookie("valid"), route] + invalid))
+        let actor = session(network, store: store, verification: handler)
+        let scope = try await actor.loginInteractively()
+        let requests = await network.requests
+        XCTAssertEqual(requests.map { $0.headers["Cookie"] }, ["JSESSIONID=valid; route=server"])
+        let saved = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)
+        XCTAssertFalse(saved.contains("route"))
+        for items in [[], invalid, [route], [SchoolCookie(name: "JSESSIONID", value: "x", host: host, path: "/jsxsd2")]] {
+            XCTAssertNil(SchoolAuthClient.verificationCookies(items))
+            let unused = MockHTTPTransport([])
+            let rejected = session(unused, verification: MockVerification(.completed(cookies: items)))
+            await expectFailure(.challengeRequired) { try await rejected.loginInteractively() }
+            let sent = await unused.requests
+            XCTAssertTrue(sent.isEmpty)
+        }
+    }
+
+    func testAcademicProbeCanRenewOnce() async throws {
+        let landing = SchoolHTTPResponse.page("", cookie: "JSESSIONID=fresh; Path=/jsxsd; Secure; HttpOnly")
+        let cas = casCookie()
+        let casOnly = MockHTTPTransport([.redirect(callback), landing, .page("")])
+        let web = session(casOnly, verification: MockVerification(.completed(cookies: [cas])))
+        try await web.loginInteractively()
+        let webRequests = await casOnly.requests
+        XCTAssertEqual(webRequests.map(\.url.absoluteString), [SchoolEndpoints.login.absoluteString, callback,
+                                                            SchoolEndpoints.probe.absoluteString])
+
+        let network = MockHTTPTransport([
+            .page("<div id=slider></div>"), .redirect("/jsxsd/sso.jsp"),
+            .redirect(callback), landing, .page(""), identity, .init(status: 401)
+        ])
+        let store = InMemoryCredentialStore()
+        let handler = MockVerification(.completed(cookies: [schoolCookie("stale"), cas]))
+        let actor = session(network, store: store, verification: handler)
+        let scope = try await actor.login(username: user, password: password)
+        let saved = String(decoding: try XCTUnwrap(store.load(for: scope)), as: UTF8.self)
+        XCTAssertTrue(saved.contains("fresh"))
+        for value in ["stale", user, password, "ST-synthetic"] { XCTAssertFalse(saved.contains(value)) }
+        await expectFailure(.sessionExpired) { _ = try await actor.fetchTerms(scope: scope) }
+        let requests = await network.requests
+        XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.login, SchoolEndpoints.probe, SchoolEndpoints.login,
+                                             try XCTUnwrap(URL(string: callback)), SchoolEndpoints.probe,
+                                             SchoolEndpoints.identity, SchoolEndpoints.timetable])
+        XCTAssertEqual(requests.map { $0.headers["Cookie"] }, [nil, "JSESSIONID=stale", "CASTGC=synthetic-cas", nil,
+                                                               "JSESSIONID=fresh", "JSESSIONID=fresh", "JSESSIONID=fresh"])
+        XCTAssertTrue(requests.allSatisfy { $0.method == "GET" && $0.body == nil })
+        XCTAssertNil(store.load(for: scope))
+    }
+
+    func testRenewalStopsOnRepeatedExpiryChallengeAndInvalidCallback() async {
+        let landing = SchoolHTTPResponse.page("", cookie: "JSESSIONID=fresh; Path=/jsxsd")
+        let cases: [([SchoolHTTPResponse], SchoolSyncError)] = [
+            ([.redirect(callback), landing, .init(status: 403)], .sessionExpired),
+            ([.page(fixture("login"))], .challengeRequired),
+            ([.redirect("/authserver/reAuthCheck/reAuthLoginView.do")], .challengeRequired),
+            ([.redirect("https://example.invalid/")], .unsupportedPortalResponse),
+            ([.redirect("/authserver/other")], .unsupportedPortalResponse),
+            ([.redirect(callback + "&ticket=ST-extra")], .unsupportedPortalResponse),
+            ([.redirect(callback + "&service=other")], .unsupportedPortalResponse),
+            ([.redirect(callback.replacingOccurrences(of: "ST-", with: "bad-"))], .unsupportedPortalResponse),
+            ([.redirect(callback), .redirect("/jsxsd/otherAction.do")], .unsupportedPortalResponse),
+            ([.redirect(callback), .page("<title>服务暂不可用</title>")], .serviceUnavailable),
+            ([.redirect(callback), .redirect(callback)], .unsupportedPortalResponse)
+        ]
+        for (responses, error) in cases {
+            let human = MockVerification(.completed(cookies: [casCookie(), schoolCookie()]))
+            let network = MockHTTPTransport([.init(status: 401)] + responses)
+            let actor = session(network, verification: human)
+            await expectFailure(error) { try await actor.loginInteractively() }
+            let challenges = await human.challenges
+            let requests = await network.requests
+            XCTAssertEqual(challenges.count, 1)
+            XCTAssertEqual(requests.count, responses.count + 1)
+            XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
+        }
+    }
+
+    func testRenewalRejectsConsumedTicketAndNeverRepostsPassword() async throws {
+        for fresh in [false, true] {
+            let retry = fresh ? callback + "-new" : callback
+            let network = MockHTTPTransport([
+                .page(fixture("login")), .redirect(callback, cookie: "CASTGC=issued; Path=/authserver"),
+                .page("", cookie: "JSESSIONID=old; Path=/jsxsd"), .init(status: 401), .redirect(retry),
+                .page("", cookie: "JSESSIONID=new; Path=/jsxsd"), .page(""), identity
+            ])
+            let actor = session(network)
+            if fresh {
+                try await actor.login(username: user, password: password)
+            } else {
+                await expectFailure(.unsupportedPortalResponse) { try await actor.login(username: user, password: password) }
+            }
+            let requests = await network.requests
+            XCTAssertEqual(requests.count, fresh ? 8 : 5)
+            XCTAssertEqual(requests.filter { $0.method == "POST" }.count, 1)
+            XCTAssertEqual(requests.filter { $0.url.absoluteString == callback }.count, 1)
+        }
+    }
+
+    func testAcademicProbeDistinguishesUnavailableFromExpired() async {
+        let cases: [(SchoolHTTPResponse, SchoolSyncError)] = [
+            (.page("<h1>教务系统维护中</h1>"), .serviceUnavailable), (.init(status: 429), .rateLimited),
+            (.init(status: 408), .networkFailure), (.init(status: 503), .networkFailure),
+            (.page("<title>教务系统</title><frameset></frameset>"), .unsupportedPortalResponse),
+            (.redirect("/jsxsd/framework/xsMain_new.jsp"), .unsupportedPortalResponse)
+        ]
+        for (response, error) in cases {
+            let network = MockHTTPTransport([response])
+            let actor = session(network, verification: MockVerification(.completed(cookies: [casCookie(), schoolCookie()])))
+            await expectFailure(error) { try await actor.loginInteractively() }
+            let requests = await network.requests
+            XCTAssertEqual(requests.map(\.url), [SchoolEndpoints.probe])
+        }
+    }
+
     func testPreferencesCannotMaskDeletionOfAcademicSession() async throws {
         let network = MockHTTPTransport([
             .page("", cookie: "preference=demo; Path=/jsxsd"),
@@ -213,12 +341,63 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testCallbackAndCookieIsolationAcrossAllRedirectStatuses() async throws {
+        for status in [301, 302, 303, 307, 308] {
+            let network = MockHTTPTransport([
+                .page(fixture("login"), cookie: "JSESSIONID=cas; Path=/authserver; Secure"),
+                .redirect(callback, status: status),
+                .redirect("/jsxsd/framework/main.jsp", status: status,
+                          cookie: "JSESSIONID=root; Path=/; Secure, JSESSIONID=first; Path=/jsxsd; HttpOnly"),
+                .page("", cookie: "JSESSIONID=second; Path=/jsxsd; Secure"),
+                .page("", cookie: "JSESSIONID=removed; Path=/; Max-Age=0"), identity
+            ])
+            let actor = session(network)
+            try await actor.login(username: user, password: password)
+            let requests = await network.requests
+            XCTAssertEqual(requests.map(\.method), ["GET", "POST", "GET", "GET", "GET", "GET"])
+            XCTAssertEqual(requests.map { $0.headers["Cookie"] }, [nil, "JSESSIONID=cas", nil,
+                "JSESSIONID=first; JSESSIONID=root", "JSESSIONID=second; JSESSIONID=root", "JSESSIONID=second"])
+            XCTAssertTrue(requests.dropFirst(2).allSatisfy { $0.body == nil && $0.headers["Referer"] == nil })
+            XCTAssertTrue(requests.allSatisfy {
+                $0.headers["User-Agent"] == SchoolHTTPIdentity.userAgent && $0.headers["Accept-Language"] == "zh-CN,zh;q=0.9"
+            })
+        }
+    }
+
+    func testTypedAccountInlineTextAndMismatch() async throws {
+        let row = "<tr><td></td></tr>"
+        let prefix = "<table id='xjkpTable'>" + row + row + "<tr>" + String(repeating: "<td></td>", count: 4)
+        let label = "<td><span>学号</span>：<span>2024</span><span>9999</span><b>0001</b></td>"
+        let end = "</tr></table>"
+        let profile = SchoolHTTPResponse.page(prefix + label + end)
+        let direct = MockHTTPTransport([
+            .page(fixture("login")), .redirect(callback), .page("", cookie: "JSESSIONID=issued; Path=/jsxsd"),
+            .page(""), profile
+        ])
+        try await session(direct).login(username: user, password: password)
+        let challenge = SchoolHTTPResponse.page("<div id=slider></div>")
+        try await session(MockHTTPTransport([challenge, .page(""), profile])).login(username: user, password: password)
+        let cases: [(String, SchoolSyncError)] = [
+            (label + "<td>学号：another</td>", .unsupportedPortalResponse),
+            (label + label, .unsupportedPortalResponse), ("<td>姓名：synthetic</td>", .unsupportedPortalResponse),
+            ("<td>学号：202499990002</td>", .invalidCredentials),
+            ("<td>学号：2024 99990001</td>", .invalidCredentials)
+        ]
+        for (cells, error) in cases {
+            let actor = session(MockHTTPTransport([challenge, .page(""), .page(prefix + cells + end)]))
+            await expectFailure(error) { try await actor.login(username: user, password: password) }
+            let state = await actor.state
+            XCTAssertEqual(state, .signedOut)
+        }
+    }
+
     func testRedirectAllowlistAndLoopLimit() async {
         for location in ["http://bkjx.wust.edu.cn/jsxsd/?ticket=ST-example", callback + "&next=bad",
                          callback + "&ticket=ST-other", "https://untrusted@auth.wust.edu.cn/authserver/login",
                          "https://auth.wust.edu.cn:8080/authserver/login", "https://other.invalid/",
                          "https://bkjx.wust.edu.cn/jsxsd/test?ticket=ST-bad",
-                         "https://bkjx.wust.edu.cn/jsxsd?ticket=ST-example", "/unrelated"] {
+                         "https://bkjx.wust.edu.cn/jsxsd?ticket=ST-example", "/authserver/login?service=other",
+                         "/authserver/logout", "/unrelated"] {
             let network = MockHTTPTransport([.redirect(location)])
             let actor = session(network)
             await expectFailure(.unsupportedPortalResponse) { try await actor.login(username: user, password: password) }
@@ -233,6 +412,12 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
     }
 
     func testInteractiveVerificationNavigationStaysOnExpectedHTTPSOrigins() throws {
+        XCTAssertTrue(SchoolAuthClient.canFinishVerification(at: SchoolEndpoints.service.appendingPathComponent("framework/xsMain_new.jsp")))
+        for url in [SchoolEndpoints.login, SchoolEndpoints.service.appendingPathComponent("sso.jsp"),
+                    SchoolEndpoints.service.appendingPathComponent("login"), try XCTUnwrap(URL(string: callback))] {
+            XCTAssertTrue(SchoolAuthClient.allowsVerificationNavigation(to: url))
+            XCTAssertFalse(SchoolAuthClient.canFinishVerification(at: url))
+        }
         for address in ["https://auth.wust.edu.cn/authserver/login#login",
                         "https://bkjx.wust.edu.cn/jsxsd/framework/main.jsp"] {
             XCTAssertTrue(SchoolAuthClient.allowsVerificationNavigation(to: try XCTUnwrap(URL(string: address))))
@@ -271,5 +456,18 @@ final class AuthTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(jar.header(for: SchoolEndpoints.probe, now: date), "A=new")
         XCTAssertThrowsError(try jar.merge([schoolCookie("bad\r\nInjected:yes")]))
         XCTAssertThrowsError(try jar.merge([SchoolCookie(name: "A", value: "bad", host: "untrusted.invalid")]))
+    }
+
+    func testCombinedCookieHeadersPreserveExpiresAndConstrainParentDomain() throws {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let fields = "JSESSIONID=app; Path=/jsxsd; Secure; HttpOnly; Expires=Wed, 09 Jun 2038 10:18:14 GMT, "
+            + "route=local; Domain=.wust.edu.cn; Path=/; Secure, SESSION=bad; Domain=other.invalid; Path=/"
+        var jar = SchoolCookieJar()
+        try jar.receive(.page("", cookie: fields), at: SchoolEndpoints.service, now: date)
+        XCTAssertEqual(jar.header(for: SchoolEndpoints.probe, now: date), "JSESSIONID=app; route=local")
+        XCTAssertNil(jar.header(for: SchoolEndpoints.login, now: date))
+        XCTAssertNotNil(jar.cookies.first { $0.name == "JSESSIONID" }?.expires)
+        XCTAssertEqual(jar.header(for: SchoolEndpoints.probe, now: Date(timeIntervalSince1970: 2_200_000_000)),
+                       "route=local")
     }
 }

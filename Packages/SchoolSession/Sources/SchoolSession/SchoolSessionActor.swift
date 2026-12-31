@@ -29,6 +29,7 @@ public actor SchoolSessionActor {
     private var cookies = SchoolCookieJar()
     private var loginTask: Task<SchoolCookieJar, any Error>?
     private var flights: [Key: Flight] = [:]
+    private var lastRead: Flight?
     private var pendingRemoval: SchoolAccountScope?
     public private(set) var state: SchoolSessionState = .signedOut
 
@@ -56,6 +57,8 @@ public actor SchoolSessionActor {
             throw SchoolSyncError.sessionExpired
         }
         cookies = jar
+        // No transient account binding survives a restart. A restored scope can
+        // use its academic session, but cannot silently adopt another identity.
         connection = SchoolConnection(client: client, jar: jar)
         state = .authenticated(saved)
     }
@@ -137,22 +140,52 @@ public actor SchoolSessionActor {
         if let existing = flights[key] {
             flight = existing
         } else {
-            flight = Flight(task: Task { try await connection.fetch(query) })
+            // Different requests must not interleave cookie rotation or observe an
+            // unverified renewal. Identical queries still share one flight.
+            let previous = lastRead?.task
+            flight = Flight(task: Task {
+                if let previous { _ = await previous.result }
+                return try await performRead(query, on: connection, scope: current)
+            })
             flights[key] = flight
+            lastRead = flight
         }
         defer {
             if flights[key]?.id == flight.id { flights[key] = nil }
+            if lastRead?.id == flight.id { lastRead = nil }
         }
         do {
-            let result = try await flight.task.value
-            let updatedCookies = await connection.jar
+            let result = try await withTaskCancellationHandler {
+                try await flight.task.value
+            } onCancel: {
+                flight.task.cancel()
+            }
             try check(current)
             guard state == .authenticated(current) else { throw SchoolSyncError.sessionExpired }
-            if updatedCookies.cookies != cookies.cookies { try save(updatedCookies, for: current) }
             guard let value = unpack(result) else { throw SchoolSyncError.parseFailure }
             return value
         } catch {
-            guard scope == current, generation == current.generation else { throw SchoolSyncError.cancelled }
+            try check(current)
+            throw SchoolSyncError.sanitized(error)
+        }
+    }
+
+    // Finish the scope check and commit before letting a different query use
+    // the connection. Duplicate readers share the same result and commit.
+    private func performRead(_ query: SchoolQuery, on connection: SchoolConnection,
+                             scope current: SchoolAccountScope) async throws -> SchoolResult {
+        try check(current)
+        guard state == .authenticated(current) else { throw SchoolSyncError.sessionExpired }
+        do {
+            let result = try await connection.read(query) { renewed in
+                try await self.save(renewed, for: current)
+            }
+            let updatedCookies = await connection.jar
+            try check(current)
+            if updatedCookies.cookies != cookies.cookies { try save(updatedCookies, for: current) }
+            return result
+        } catch {
+            try check(current)
             let failure = SchoolSyncError.sanitized(error)
             if failure == .sessionExpired, state == .authenticated(current) { try expire(current) }
             throw failure
@@ -164,9 +197,10 @@ public actor SchoolSessionActor {
     }
 
     private func save(_ jar: SchoolCookieJar, for scope: SchoolAccountScope) throws {
+        let snapshot = Snapshot(scope: scope, cookies: jar.cookies.filter(\.isSessionIdentifier))
+        guard let data = try? JSONEncoder().encode(snapshot) else { throw SchoolSyncError.storageFailure }
         try check(scope)
         do {
-            let data = try JSONEncoder().encode(Snapshot(scope: scope, cookies: jar.cookies.filter(\.isSessionIdentifier)))
             try credentials.save(data, for: scope)
             cookies = jar
         } catch { throw SchoolSyncError.storageFailure }
@@ -177,6 +211,7 @@ public actor SchoolSessionActor {
         loginTask = nil
         for flight in flights.values { flight.task.cancel() }
         flights.removeAll()
+        lastRead = nil
         connection = nil
         cookies = SchoolCookieJar()
     }

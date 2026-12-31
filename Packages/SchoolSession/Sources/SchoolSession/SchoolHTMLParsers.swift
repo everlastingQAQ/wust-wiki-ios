@@ -27,6 +27,107 @@ final class PortalHTML {
         return children.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
+    /// Preserve text-node boundaries as rendered inside a single label or value.
+    /// Whitespace inside an identifier must never be silently removed.
+    var inlineText: String {
+        switch tag {
+        case "": raw
+        case "script", "style", "template", "noscript": ""
+        case "br": " "
+        default: children.map(\.inlineText).joined()
+        }
+    }
+
+    private var inactive: Bool {
+        if ["template", "noscript", "textarea", "style"].contains(tag)
+            || self["hidden"] != nil || self["inert"] != nil || self["disabled"] != nil
+            || self["aria-hidden"]?.lowercased() == "true" { return true }
+        guard let style = self["style"] else { return false }
+        let compact = style.lowercased().filter { !$0.isWhitespace }
+        return compact.contains("display:none") || compact.contains("visibility:hidden")
+    }
+
+    private func activeElements(_ matches: (PortalHTML) -> Bool) -> Bool {
+        guard !inactive else { return false }
+        return matches(self) || children.contains { !$0.tag.isEmpty && $0.activeElements(matches) }
+    }
+
+    private var loginHeading: Bool {
+        let value = inlineText
+        guard value.utf8.count <= 512 else { return false }
+        let words = value.lowercased().filter { !$0.isWhitespace }
+        return words.split(whereSeparator: { "-—_|·".contains($0) }).contains { part in
+            part.wholeMatch(of: /(?:武汉科技大学)?统一身份认证(?:系统|平台)?/) != nil
+                || part.wholeMatch(of: /(?:武汉科技大学)?(?:本科生?)?(?:教务(?:管理)?系统|统一身份认证(?:系统|平台)?|学生|用户|账号|帐号|请)?登[录陆]/) != nil
+                || ["login", "signin", "caslogin"].contains(part)
+        }
+    }
+
+    // Recognize only a complete, immediate navigation statement. Never execute
+    // JavaScript or interpret references inside a function or a script template.
+    private var redirectsToLogin: Bool {
+        guard self["src"] == nil, self["nomodule"] == nil,
+              ["", "text/javascript", "application/javascript", "module"].contains(self["type"]?.trimmed.lowercased() ?? "")
+        else { return false }
+        let statement = raw.trimmed
+        guard statement.utf8.count <= 4096 else { return false }
+        let assignment = #/(?:(?:window|top|parent|self|window\.top)\s*\.\s*)?location(?:\s*\.\s*href)?\s*=\s*("([^"]+)"|'([^']+)')\s*;?/#
+        let call = #/(?:(?:window|top|parent|self|window\.top)\s*\.\s*)?location\s*\.\s*(?:replace|assign)\s*\(\s*("([^"]+)"|'([^']+)')\s*\)\s*;?/#
+        guard let match = statement.wholeMatch(of: assignment) ?? statement.wholeMatch(of: call),
+              let destination = match.2 ?? match.3,
+              let url = URL(string: String(destination), relativeTo: SchoolEndpoints.service)?.absoluteURL
+        else { return false }
+        return SchoolEndpoints.isLoginPage(url)
+    }
+
+    var requiresLogin: Bool {
+        func password(_ node: PortalHTML) -> Bool {
+            node.tag == "input" && node["type"]?.lowercased() == "password"
+        }
+        // Some expired endpoints return only a fragment with a single control.
+        if children.count == 1, let only = children.first, !only.inactive,
+           password(only) || (only.tag == "html" && only.children.allSatisfy({ $0.tag.isEmpty }) && only.loginHeading) {
+            return true
+        }
+        return activeElements { element in
+            switch element.tag {
+            case "title": return element.loginHeading
+            case "script": return element.redirectsToLogin
+            case "form":
+                guard element.activeElements(password) else { return false }
+                let id = element["id"]?.lowercased() ?? ""
+                let action = element["action"]?.trimmed ?? ""
+                return id == "pwdfromid" || id.contains("login") || (id.isEmpty && action.isEmpty)
+                    || element.activeElements { $0.tag == "input" && $0["name"]?.lowercased() == "username" }
+                    || URL(string: action, relativeTo: SchoolEndpoints.service).map(SchoolEndpoints.isLoginPage) == true
+            default: return false
+            }
+        }
+    }
+
+    var isMaintenancePage: Bool {
+        func notice(_ value: String) -> Bool {
+            ["系统维护", "维护中", "系统暂时禁用", "服务暂不可用", "暂停服务", "under maintenance"]
+                .contains { value.localizedCaseInsensitiveContains($0) }
+        }
+        if activeElements({ $0.tag == "title" && notice($0.inlineText) }) { return true }
+        guard !activeElements({ $0.tag == "table" || $0.tag == "form" }) else { return false }
+        let message = text
+        return message.count <= 300 && notice(message)
+    }
+
+    var loginErrorText: String {
+        var messages: [String] = []
+        _ = activeElements { element in
+            if ["msg", "showErrorTip", "formErrorTip"].contains(element["id"] ?? "") || element.hasClass("errors") {
+                messages.append(element.text)
+            }
+            return false
+        }
+        if messages.isEmpty && !activeElements({ $0.tag == "form" }) { return text }
+        return messages.joined(separator: " ")
+    }
+
     func descendants(_ name: String? = nil) -> [PortalHTML] {
         var result: [PortalHTML] = []
         func collect(_ node: PortalHTML) {

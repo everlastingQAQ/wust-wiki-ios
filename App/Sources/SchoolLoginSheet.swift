@@ -47,8 +47,8 @@ struct SchoolLoginSheet: View {
                     // Next to the buttons that start a login, so small screens show it without scrolling.
                     if store.school.busy {
                         ProgressView("正在连接学校").frame(maxWidth: .infinity)
-                    } else if submitted, let failure = store.school.failure {
-                        Notice(failure.schoolMessage).accessibilityIdentifier("school.loginFailure")
+                    } else if submitted, store.school.state == .signedOut, let message = store.school.failureMessage {
+                        Notice(message).accessibilityIdentifier("school.loginFailure")
                     }
                 } footer: {
                     Text("应用不保存账号和密码，只将学校会话保存到本机钥匙串。如需额外验证，请在弹出的学校页面手动完成登录。")

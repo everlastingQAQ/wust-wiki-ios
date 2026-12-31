@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 import SchoolSession
 import WikiCore
 import WikiContract
@@ -16,6 +17,123 @@ final class AppTests: XCTestCase {
         await store.loadLocalData()
         await store.restoreSchool()
         return store
+    }
+
+    @MainActor
+    func testDoneWaitsForStableAcademicNavigation() throws {
+        var page = VerificationPage()
+        let host = "bkjx.wust.edu.cn"
+        let landing = try XCTUnwrap(URL(string: "https://\(host)/jsxsd/framework/xsMain_new.jsp"))
+        let cookie = SchoolCookie(name: "JSESSIONID", value: "synthetic", host: host, path: "/jsxsd")
+        for address in [
+            "https://auth.wust.edu.cn/authserver/login", "https://other.invalid/portal",
+            "https://\(host)/jsxsd/sso.jsp?next=demo", "https://\(host)/jsxsd/login",
+            "https://\(host)/jsxsd/login.jsp;jsessionid=synthetic", "https://\(host)/jsxsd/?ticket=ST-pending"
+        ] {
+            page.finish(at: URL(string: address))
+            XCTAssertFalse(page.canConfirm)
+        }
+        page.finish(at: landing)
+        let first = try XCTUnwrap(page.landing)
+        XCTAssertTrue(page.canConfirm)
+        XCTAssertNil(page.confirm(first, at: landing, cookies: []))
+        XCTAssertNil(page.confirm(first, at: landing, cookies: [SchoolCookie(name: "pref", value: "a,b", host: host)]))
+        XCTAssertTrue(page.hint?.contains("登录会话") == true)
+        XCTAssertTrue(page.canConfirm)
+        page.start()
+        XCTAssertFalse(page.canConfirm)
+        page.finish(at: landing)
+        XCTAssertNil(page.confirm(first, at: landing, cookies: [cookie]))
+        let reload = try XCTUnwrap(page.landing)
+        XCTAssertNil(page.confirm(reload, at: landing.appendingPathComponent("changed"), cookies: [cookie]))
+        XCTAssertFalse(page.canConfirm)
+        page.finish(at: landing)
+        page.fail()
+        XCTAssertFalse(page.canConfirm)
+        page.finish(at: landing)
+        let stable = try XCTUnwrap(page.landing)
+        XCTAssertEqual(page.confirm(stable, at: landing, cookies: [cookie]), [cookie])
+        XCTAssertNil(page.confirm(stable, at: landing, cookies: [cookie]))
+    }
+
+    @MainActor
+    func testRepeatedSetCookieAndWKRoundTrip() async throws {
+        let browser = VerificationBrowser()
+        let dataStore = browser.webView.configuration.websiteDataStore
+        XCTAssertFalse(dataStore.isPersistent)
+        XCTAssertEqual(browser.webView.customUserAgent, SchoolHTTPIdentity.userAgent)
+        let url = try XCTUnwrap(URL(string: "https://bkjx.wust.edu.cn/jsxsd/"))
+        let request = VerificationBrowser.loginRequest(url)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), SchoolHTTPIdentity.userAgent)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept-Language"), "zh-CN,zh;q=0.9")
+        let fields = [
+            "JSESSIONID=app; Path=/jsxsd; Secure; HttpOnly; Expires=Wed, 09 Jun 2038 10:18:14 GMT",
+            "JSESSIONID=root; Path=/; Secure; HttpOnly",
+            "route=local; Path=/jsxsd; Secure; HttpOnly",
+            "SESSION=parent; Domain=.wust.edu.cn; Path=/; Secure; HttpOnly"
+        ]
+        for field in fields {
+            let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": field], for: url)
+            let cookie = try XCTUnwrap(parsed.first)
+            XCTAssertTrue(cookie.isSecure)
+            XCTAssertTrue(cookie.isHTTPOnly)
+            await dataStore.httpCookieStore.setCookie(cookie)
+        }
+        let snapshot = await browser.cookieSnapshot()
+        let cookies = try XCTUnwrap(SchoolAuthClient.verificationCookies(snapshot))
+        XCTAssertEqual(Set(cookies.map(\.value)), ["app", "root", "local"])
+        XCTAssertEqual(cookies.first { $0.value == "app" }?.path, "/jsxsd")
+        XCTAssertNotNil(cookies.first { $0.value == "app" }?.expires)
+        XCTAssertEqual(cookies.first { $0.value == "root" }?.path, "/")
+        XCTAssertTrue(cookies.allSatisfy { $0.host == url.host })
+    }
+
+    @MainActor
+    func testLoginAndSyncFailIndependently() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let credentials = InMemoryCredentialStore()
+        let network = AppSchoolTransport()
+        let store = try await schoolStore(folder, credentials: credentials, network: network)
+        await network.breakSchedule()
+        let signedIn = await store.loginSchool()
+        XCTAssertTrue(signedIn)
+        let scope = try XCTUnwrap(store.school.scope)
+        await store.refreshSchoolTimetable(campus: .huangjiahu)
+        XCTAssertEqual(store.school.state, .authenticated(scope))
+        XCTAssertEqual(store.school.failure, .parseFailure)
+        XCTAssertTrue(store.school.failureMessage?.contains("已登录") == true)
+        XCTAssertNotNil(credentials.load(for: scope))
+        let cache = try await store.persistence.loadSchool()
+        XCTAssertEqual(cache?.scope, scope)
+        XCTAssertNil(cache?.timetable)
+        await network.expire()
+        await store.refreshSchoolTimetable(campus: .huangjiahu)
+        XCTAssertEqual(store.school.state, .expired(scope))
+        XCTAssertEqual(store.school.failureMessage, SchoolSyncError.sessionExpired.schoolMessage)
+        XCTAssertNil(credentials.load(for: scope))
+        let retry = await store.loginSchool()
+        XCTAssertFalse(retry)
+        XCTAssertEqual(store.school.state, .signedOut)
+        XCTAssertEqual(store.school.failureMessage, SchoolSyncError.sessionExpired.schoolLoginMessage)
+    }
+
+    @MainActor
+    func testDeviceSaveFailureIsReportedBeforeSync() async throws {
+        struct LockedStore: CredentialStore {
+            func load(for scope: SchoolAccountScope) -> Data? { nil }
+            func clear(for scope: SchoolAccountScope) {}
+            func save(_ session: Data, for scope: SchoolAccountScope) throws { throw SchoolSyncError.storageFailure }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try await schoolStore(folder, credentials: LockedStore())
+        let result = await store.loginSchool()
+        XCTAssertFalse(result)
+        XCTAssertEqual(store.school.state, .signedOut)
+        XCTAssertEqual(store.school.failureMessage, SchoolSyncError.storageFailure.schoolLoginMessage)
+        let cache = try await store.persistence.loadSchool()
+        XCTAssertNil(cache)
     }
 
     @MainActor
@@ -319,6 +437,16 @@ final class AppTests: XCTestCase {
         XCTAssertNil(store.school.grades)
     }
     #endif
+
+    func testCASSharedCBCVector() throws {
+        let input = Data((String(repeating: "A", count: 64) + "样例+ &=✓").utf8)
+        let ciphertext = try SystemCASPasswordEncryption().encrypt(input, key: Data("0123456789abcdef".utf8),
+                                                                  iv: Data(repeating: 0x42, count: 16))
+        XCTAssertEqual(input.count, 77)
+        XCTAssertEqual(ciphertext.count, 80)
+        XCTAssertEqual(ciphertext.base64EncodedString(),
+            "vCZPP5h7vDdCK9yJlpLyMnEXqmd06GOX2/lHrThhoEFvZaJflhcbP3Y7Ko7Y8/KqoMa3XgmYB/nZCSlmIXD5XnexquEJSJxhNFlKgxov86k=")
+    }
 
     func testCASSystemEncryptionIsPaddedAndRejectsBadLengths() throws {
         let cipher = SystemCASPasswordEncryption()
