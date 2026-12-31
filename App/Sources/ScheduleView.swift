@@ -289,6 +289,9 @@ struct ScheduleView: View {
                     .padding(.horizontal, margin)
             }
             .frame(height: GridMetrics.heading + metrics.height)
+            // On the pager, because the weeks beside the shown one stay loaded outside the screen.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("schedule.grid")
             .padding(.top, top)
             .padding(.horizontal, -margin)
         }

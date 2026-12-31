@@ -92,7 +92,6 @@ struct WeekGridView: View {
             .frame(width: metrics.width, height: metrics.height, alignment: .topLeading)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("schedule.grid")
     }
 
     // MARK: - Weekdays and dates

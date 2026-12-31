@@ -177,7 +177,8 @@ final class AppUITests: XCTestCase {
     func testHoldingAnEmptyPlaceStartsACourse() {
         let app = launch()
         app.tabBars.buttons["课表"].tap()
-        find("schedule.grid", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.72)).press(forDuration: 1)
+        // The element spans the screen, so the offset includes the page margin.
+        find("schedule.grid", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.19, dy: 0.72)).press(forDuration: 1)
         _ = find("course.name", in: app)
         XCTAssertTrue(app.staticTexts["第 7 节"].exists || app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "第 7 节", "第 7 节")).firstMatch.exists)
