@@ -2,137 +2,201 @@ import SwiftUI
 import WikiContract
 import WikiCore
 
-/// All seven days fit the card. Rows stretch to fill the screen, and scroll only when they would
-/// otherwise become too short to read.
+/// Sizes of the timetable: a rail for the times, then seven equal columns. One row holds one pair of sections.
+struct GridMetrics: Equatable {
+    /// Fractions are thirds of a point, whole pixels on the drawn phone.
+    static let rail: CGFloat = 122 / 3
+    /// Weekdays and dates above the first row.
+    static let heading: CGFloat = 54
+    static let shortestRow: CGFloat = 112
+    /// Below the last row, before the tab bar.
+    static let bottom: CGFloat = 29 / 3
+    /// Clear space above and below a block.
+    private static let lead: CGFloat = 4 / 3
+    static let seam: CGFloat = 7 / 3
+
+    let width, column, gap, row: CGFloat
+    let rows: Int
+    /// Five rows end above the tab bar.
+    let fits: Bool
+
+    /// `space` is the width between the page margins and the height that needs no scrolling. Whole pixels
+    /// keep the columns equal and sharp, and the gaps take the remainder. A sixth row is added below the
+    /// screen and never makes the first five smaller.
+    init(space: CGSize, rows: Int, scale: CGFloat) {
+        let free = ((space.height - Self.heading - Self.bottom) / 5).rounded(.down)
+        width = space.width
+        // The rail and six gaps. The small addend keeps an exact pixel count from rounding down by one.
+        let fixed = Self.rail + 6 * Self.seam
+        column = max(1, ((space.width - fixed) / 7 * scale + 0.01).rounded(.down) / scale)
+        gap = max(0, (space.width - Self.rail - column * 7) / 6)
+        row = max(Self.shortestRow, free)
+        fits = rows <= 5 && free >= Self.shortestRow
+        self.rows = rows
+    }
+
+    var height: CGFloat { row * CGFloat(rows) }
+
+    func x(_ day: Int) -> CGFloat { Self.rail + CGFloat(day - 1) * (column + gap) }
+
+    /// The place of a block within the grid.
+    func frame(day: Int, start: Int, end: Int) -> CGRect {
+        CGRect(x: x(day), y: CGFloat(start - 1) / 2 * row + Self.lead,
+               width: column, height: CGFloat(end - start + 1) / 2 * row - Self.seam)
+    }
+
+    /// The rows a timetable needs: five, or more when a course is taught after section 10.
+    static func rows(for courses: [LocalCourse]) -> Int {
+        let last = courses.filter { !$0.needsConfirmation }.map(\.endSection).max() ?? 0
+        return max(5, (last + 1) / 2)
+    }
+}
+
+/// One week on the bare page: no card, solid blocks, grey blocks for other weeks.
 struct WeekGridView: View {
     let days: [ScheduleDay]
     let times: [[String]]
-    /// The card's width and the height it can use without scrolling.
-    let space: CGSize
+    let metrics: GridMetrics
     let today: Int?
     let open: @MainActor (ScheduleSlot) -> Void
+    /// Touching and holding an empty place asks for a new course on that day, from that section.
+    let add: @MainActor (_ day: Int, _ start: Int) -> Void
 
     @Environment(\.displayScale) private var scale
-    @ScaledMetric(relativeTo: .footnote) private var shortestRow: CGFloat = 50
-    @ScaledMetric(relativeTo: .caption2) private var railText: CGFloat = 35
-    @ScaledMetric(relativeTo: .caption2) private var heading: CGFloat = 46
-    private let side: CGFloat = 4
-    /// Keeps the last row's tiles clear of the card's rounded corners.
-    private let bottom: CGFloat = 8
-    private let gap: CGFloat = 1.5
+    @ScaledMetric(relativeTo: .title3) private var dateSize: CGFloat = 19
 
-    private struct Cells {
-        let rows: Int
-        let rail, column, row: CGFloat
-        var width: CGFloat { rail + column * 7 }
-        var height: CGFloat { row * CGFloat(rows) }
-        func x(_ day: Int) -> CGFloat { rail + column * CGFloat(day - 1) }
-        func y(_ section: Int) -> CGFloat { row * CGFloat(section - 1) }
+    private struct EmptyPlace: Identifiable {
+        let day, start: Int
+        var id: Int { day * 100 + start }
     }
 
-    /// Whole pixels keep all seven columns equal and every hairline sharp. The rail takes the remainder.
-    private var cells: Cells {
-        func snapped(_ value: CGFloat) -> CGFloat { (value * scale).rounded(.down) / scale }
-        let rows = max(10, days.flatMap(\.slots).map(\.end).max() ?? 10)
-        let width = max(0, space.width - side * 2)
-        let column = max(1, snapped((width - railText) / 7))
-        let fitting = (space.height - heading - bottom) / CGFloat(rows)
-        return Cells(rows: rows, rail: max(0, width - column * 7), column: column,
-                     row: snapped(min(max(fitting, shortestRow), 68)))
+    private var emptyPlaces: [EmptyPlace] {
+        days.flatMap { day in
+            (0..<metrics.rows).map { $0 * 2 + 1 }
+                .filter { start in !day.slots.contains { $0.start <= start + 1 && start <= $0.end } }
+                .map { EmptyPlace(day: day.id, start: $0) }
+        }
     }
 
     var body: some View {
-        let cells = cells
         VStack(alignment: .leading, spacing: 0) {
-            header(cells)
+            heading
             ZStack(alignment: .topLeading) {
-                ForEach(SectionBlock.blocks(count: cells.rows, times: times)) { block in
-                    rail(block, cells)
-                }
+                background
+                ForEach(SectionBlock.blocks(count: metrics.rows * 2, times: times)) { rail($0) }
+                ForEach(emptyPlaces) { place($0) }
                 ForEach(days) { day in
-                    ForEach(day.slots) { slot in
-                        tile(slot, in: day, cells)
-                    }
+                    ForEach(day.slots) { slot in tile(slot, in: day) }
                 }
             }
-            .frame(width: cells.width, height: cells.height, alignment: .topLeading)
+            .frame(width: metrics.width, height: metrics.height, alignment: .topLeading)
         }
-        .background(alignment: .topLeading) {
-            if let today {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Wash(tint: .accentColor, light: 0.06, dark: 0.12))
-                    .frame(width: cells.column)
-                    .padding(.top, side)
-                    .offset(x: cells.x(today))
-            }
-        }
-        .padding(.horizontal, side)
-        .padding(.bottom, bottom)
-        .card()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("schedule.grid")
     }
 
-    private func header(_ cells: Cells) -> some View {
-        HStack(spacing: 0) {
-            Text(days.first?.monthAndDay.map { "\($0.month)月" } ?? "节次")
-                .font(.caption2)
-                .foregroundStyle(Color.secondary)
-                .frame(width: cells.rail)
-                .accessibilityHidden(true)
+    // MARK: - Weekdays and dates
+
+    private var heading: some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(" ").font(.caption)
+                Text(days.first?.monthAndDay.map { "\($0.month)月" } ?? "节次")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Palette.ink2)
+                    .frame(height: 32)
+            }
+            .frame(width: GridMetrics.rail, alignment: .leading)
+            .accessibilityHidden(true)
             ForEach(days) { day in
-                let current = day.id == today
-                VStack(spacing: 2) {
-                    Text(day.title)
-                        .font(.caption.weight(current ? .bold : .medium))
-                        .foregroundStyle(current ? Color.accentColor : Color.primary)
-                    if let date = day.monthAndDay {
-                        Text("\(date.month)/\(date.day)")
-                            .font(.caption2.weight(current ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(current ? Color.accentColor : Color.secondary)
-                    }
-                }
-                .lineLimit(1)
-                .frame(width: cells.column)
-                .accessibilityElement(children: .combine)
+                dayHeading(day)
+                    .frame(width: metrics.column)
+                    .padding(.leading, day.id == 1 ? 0 : metrics.gap)
             }
         }
-        .frame(height: heading)
+        .lineLimit(1)
+        .frame(height: GridMetrics.heading, alignment: .top)
     }
 
-    private func rail(_ block: SectionBlock, _ cells: Cells) -> some View {
-        VStack(spacing: 4) {
-            if let start = block.start { Text(start) }
-            Text(block.first == block.last ? "\(block.first)" : "\(block.first)–\(block.last)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.primary)
-            if let end = block.end { Text(end) }
+    private func dayHeading(_ day: ScheduleDay) -> some View {
+        let current = day.id == today
+        return VStack(spacing: 2) {
+            Text(day.title)
+                .font(.caption.weight(current ? .semibold : .medium))
+                .foregroundStyle(current ? Palette.tint : Palette.ink2)
+            if let date = day.monthAndDay {
+                Text("\(date.day)")
+                    .font(.system(size: dateSize, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(current ? Palette.onTint : Palette.ink)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: 32, height: 32)
+                    .background(current ? Palette.tintFill : Color.clear, in: Circle())
+            }
         }
-        .font(.caption2)
-        .monospacedDigit()
-        .foregroundStyle(Color.secondary)
-        .lineLimit(1)
-        .frame(width: cells.rail, height: cells.row * CGFloat(block.last - block.first + 1))
-        .frame(width: cells.width, alignment: .leading)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / scale)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(day.title + (day.monthAndDay.map { "，\($0.month)月\($0.day)日" } ?? "")
+                                 + (current ? "，今天" : "")))
+    }
+
+    // MARK: - Grid
+
+    private var background: some View {
+        Canvas { context, size in
+            if let today {
+                context.fill(Path(CGRect(x: metrics.x(today), y: 0, width: metrics.column, height: size.height)),
+                             with: .color(Palette.column))
+            }
+            for row in 0...metrics.rows {
+                let y = min(CGFloat(row) * metrics.row, size.height - 1 / scale)
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1 / scale)),
+                             with: .color(Palette.line))
+            }
         }
-        .offset(y: cells.y(block.first))
-        // Every tile announces its own sections, so the rail would only repeat them.
         .accessibilityHidden(true)
     }
 
-    private func tile(_ slot: ScheduleSlot, in day: ScheduleDay, _ cells: Cells) -> some View {
-        let size = CGSize(width: cells.column - gap * 2,
-                          height: cells.row * CGFloat(slot.end - slot.start + 1) - gap * 2)
+    private func rail(_ block: SectionBlock) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(block.start ?? "").font(.caption.weight(.semibold)).foregroundStyle(Palette.ink)
+                .frame(minHeight: 18)
+            Text("\(block.first)–\(block.last)").font(.caption2)
+                .frame(minHeight: 18)
+            Text(block.end ?? "").font(.caption)
+                .frame(minHeight: 18)
+        }
+        .monospacedDigit()
+        .foregroundStyle(Palette.ink2)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .frame(width: GridMetrics.rail - 2, height: metrics.row, alignment: .leading)
+        .offset(y: CGFloat(block.first - 1) / 2 * metrics.row)
+        // Every block announces its own sections, so the rail would only repeat them.
+        .accessibilityHidden(true)
+    }
+
+    private func place(_ place: EmptyPlace) -> some View {
+        let frame = metrics.frame(day: place.day, start: place.start, end: place.start + 1)
+        return Color.clear
+            .frame(width: frame.width, height: frame.height)
+            .contentShape(Rectangle())
+            // Simultaneous, so that the page still scrolls under the finger.
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in add(place.day, place.start) })
+            .offset(x: frame.minX, y: frame.minY)
+            // VoiceOver uses 添加课程 in the header.
+            .accessibilityHidden(true)
+    }
+
+    private func tile(_ slot: ScheduleSlot, in day: ScheduleDay) -> some View {
+        let frame = metrics.frame(day: slot.day, start: slot.start, end: slot.end)
         return Button { open(slot) } label: {
-            SlotTile(slot: slot, size: size)
+            SlotTile(slot: slot, size: frame.size)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(description(of: slot, in: day)))
-        .accessibilityHint(slot.courses.count > 1 ? "查看这段时间的全部课程" : "查看课程详情")
+        .accessibilityHint(Text(slot.courses.count > 1 ? "查看这段时间的全部课程" : "查看课程详情"))
         .accessibilityIdentifier("schedule.tile.\(slot.day).\(slot.start).0")
-        .offset(x: cells.x(slot.day) + gap, y: cells.y(slot.start) + gap)
+        .offset(x: frame.minX, y: frame.minY)
     }
 
     private func description(of slot: ScheduleSlot, in day: ScheduleDay) -> String {
@@ -150,100 +214,109 @@ struct WeekGridView: View {
     }
 }
 
+// MARK: - Blocks
+
+/// A lesson fills its place. Two lessons at once share it as two half blocks.
 private struct SlotTile: View {
     let slot: ScheduleSlot
     let size: CGSize
-    @ScaledMetric(relativeTo: .footnote) private var nameSize: CGFloat = 13
-    @ScaledMetric(relativeTo: .caption2) private var placeSize: CGFloat = 11
 
-    private var textWidth: CGFloat { max(1, size.width - (size.width < nameSize * 5 ? 3 : 12)) }
+    private var half: CGSize { CGSize(width: size.width, height: (size.height - GridMetrics.seam) / 2) }
+
+    var body: some View {
+        VStack(spacing: GridMetrics.seam) {
+            if slot.hasConflict {
+                block(slot.lessons[0].course, half)
+                if slot.lessons.count == 2 {
+                    block(slot.lessons[1].course, half, folded: slot.hasMore)
+                } else {
+                    CourseBlock(name: "另有 \(slot.lessons.count - 1) 门", place: "", fill: Palette.other,
+                                muted: true, folded: slot.hasMore, size: half)
+                }
+            } else if let lesson = slot.lessons.first {
+                block(lesson.course, size, showsPlace: true, folded: slot.hasMore)
+            } else if let other = slot.others.first {
+                CourseBlock(name: other.name, place: other.location, fill: Palette.other,
+                            muted: true, folded: slot.hasMore, size: size)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func block(_ course: LocalCourse, _ size: CGSize, showsPlace: Bool = false,
+                       folded: Bool = false) -> some View {
+        CourseBlock(name: course.name, place: showsPlace ? course.location : "",
+                    fill: Palette.course(course.colorToken), muted: false, folded: folded, size: size)
+    }
+}
+
+private struct CourseBlock: View {
+    let name, place: String
+    let fill: Color
+    /// Taught in other weeks.
+    let muted: Bool
+    let folded: Bool
+    let size: CGSize
+    @ScaledMetric(relativeTo: .footnote) private var preferredName: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var placeSize: CGFloat = 12
+
+    private var textWidth: CGFloat { max(1, size.width - 3) }
+    /// Three Chinese characters always fit on one line, also on the narrowest phone.
+    private var nameSize: CGFloat { min(preferredName, textWidth / 3.01) }
+    private var ink: Color { muted ? Palette.otherInk : .white }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            text(nameLines: nil, placeLines: nil)
+            text(nameLines: 4, placeLines: 2)
+            text(nameLines: 3, placeLines: 2)
+            text(nameLines: 4, placeLines: 0)
+            text(nameLines: 2, placeLines: 0)
+            text(nameLines: 1, placeLines: 0)
+        }
+        .foregroundStyle(ink)
+        .multilineTextAlignment(.center)
+        .frame(width: size.width, height: size.height)
+        .background(fill)
+        .overlay(alignment: .bottomTrailing) {
+            if folded {
+                CornerFold()
+                    .fill(muted ? Palette.otherInk.opacity(0.45) : Color.white.opacity(0.72))
+                    .frame(width: 11, height: 11)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    /// `nil` shows every line and 0 leaves the place out.
+    private func text(nameLines: Int?, placeLines: Int?) -> some View {
+        VStack(spacing: 4) {
+            Text(name)
+                .font(.system(size: nameSize, weight: muted ? .medium : .semibold))
+                .lineLimit(nameLines)
+                .frame(width: width(of: name, glyph: nameSize))
+            if placeLines != 0, !place.isEmpty {
+                Text(place)
+                    .font(.system(size: placeSize))
+                    .lineLimit(placeLines)
+                    .frame(width: width(of: place, glyph: placeSize))
+            }
+        }
+    }
 
     private func width(of text: String, glyph: CGFloat) -> CGFloat {
         breaksAfterTwo(text, capacity: textWidth / glyph) ? min(textWidth, glyph * 2.8) : textWidth
     }
-
-    var body: some View {
-        VStack(spacing: 2) {
-            if let first = slot.lessons.first?.course {
-                part(first, fill: Wash(tint: first.color, light: 0.16, dark: 0.28),
-                     seam: slot.hasConflict ? .bottom : [])
-                if slot.lessons.count == 2 {
-                    let second = slot.lessons[1].course
-                    part(second, fill: Wash(tint: second.color, light: 0.16, dark: 0.28), seam: .top)
-                } else if slot.lessons.count > 2 {
-                    Text("另有 \(slot.lessons.count - 1) 门")
-                        .font(.caption2.weight(.medium))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Wash(tint: .orange, light: 0.16, dark: 0.28))
-                }
-            } else if let other = slot.others.first {
-                part(other, fill: Wash(tint: .gray, light: 0.10, dark: 0.18), muted: true)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        // An opaque base stops grid lines and the today column from tinting the course colour.
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .overlay { if slot.hasConflict { conflictMark } }
-        .overlay(alignment: .bottomTrailing) { if slot.hasMore { CornerFold() } }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
-    }
-
-    private var conflictMark: some View {
-        Image(systemName: "exclamationmark.circle.fill")
-            .font(.system(size: 15, weight: .semibold))
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(Color.white, Color.orange)
-    }
-
-    /// `seam` is the edge shared with a clashing course. The text there stays clear of the conflict mark.
-    private func part(_ course: LocalCourse, fill: Wash, muted: Bool = false, seam: Edge.Set = []) -> some View {
-        ViewThatFits(in: .vertical) {
-            text(course, name: nil, place: nil, muted: muted)
-            text(course, name: 4, place: 2, muted: muted)
-            text(course, name: 3, place: 2, muted: muted)
-            text(course, name: 4, place: 0, muted: muted)
-            text(course, name: 2, place: 0, muted: muted)
-            text(course, name: 1, place: 0, muted: muted)
-        }
-        .frame(width: textWidth)
-        .padding(.vertical, 2)
-        .padding(seam, 7)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(fill)
-    }
-
-    /// `nil` shows every line and 0 leaves the place out.
-    private func text(_ course: LocalCourse, name: Int?, place: Int?, muted: Bool) -> some View {
-        VStack(spacing: 3) {
-            Text(course.name)
-                .font(.footnote.weight(muted ? .regular : .semibold))
-                .foregroundStyle(muted ? Color.secondary : Color.primary)
-                .lineLimit(name)
-                .frame(width: width(of: course.name, glyph: nameSize))
-            if place != 0, !course.location.isEmpty {
-                Text(course.location)
-                    .font(.caption2)
-                    // The secondary colour is too faint for text this small on a tint.
-                    .foregroundStyle(muted ? Color.secondary : Color.primary.opacity(0.7))
-                    .lineLimit(place)
-                    .frame(width: width(of: course.location, glyph: placeSize))
-            }
-        }
-        .multilineTextAlignment(.center)
-    }
 }
 
-/// Marks a place that also has a course in other weeks.
-private struct CornerFold: View {
-    var body: some View {
+/// Another course uses this place in other weeks.
+private struct CornerFold: Shape {
+    func path(in rect: CGRect) -> Path {
         Path { path in
-            path.move(to: CGPoint(x: 11, y: 0))
-            path.addLine(to: CGPoint(x: 11, y: 11))
-            path.addLine(to: CGPoint(x: 0, y: 11))
+            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
             path.closeSubpath()
         }
-        .fill(Color.secondary)
-        .frame(width: 11, height: 11)
     }
 }

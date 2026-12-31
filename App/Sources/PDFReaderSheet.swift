@@ -82,7 +82,7 @@ struct OfficeReaderSheet: View {
                 Image(systemName: "doc.text").font(.largeTitle).foregroundStyle(.tint)
                 Text(file.title).font(.headline).multilineTextAlignment(.center)
                 Label("已校验 · 可离线", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                Button("快速查看") { preview = file.url }.buttonStyle(.borderedProminent)
+                Button("快速查看") { preview = file.url }.buttonStyle(.borderedProminent).tint(Palette.tintFill)
                 ShareLink("分享或用其他应用打开", item: file.url)
             }
             .padding()

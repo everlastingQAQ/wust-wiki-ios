@@ -97,8 +97,9 @@ final class AppStore {
 
     func times(_ campus: Campus) -> [[String]] { catalog?.native.times[campus.rawValue] ?? [] }
 
-    func agenda(campus: Campus) -> TodayAgenda {
-        TodayAgendaEngine.agenda(now: now, document: terms, termId: termId,
+    /// `time` lets a view that follows the system clock ask for the minute it is about to draw.
+    func agenda(campus: Campus, at time: Date? = nil) -> TodayAgenda {
+        TodayAgendaEngine.agenda(now: time ?? now, document: terms, termId: termId,
                                  overrides: local.terms.overrides, syncedTerms: school.terms.map(\.definition),
                                  courses: courses, campusTimes: times(campus))
     }

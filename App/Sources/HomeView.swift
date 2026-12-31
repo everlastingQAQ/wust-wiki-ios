@@ -2,7 +2,7 @@ import SwiftUI
 import WikiContract
 import WikiCore
 
-/// 首页 answers "what is next today", then opens the study and campus tools.
+/// 首页: 今日课表, then the tools of 学习 and 生活, in the order chosen in 编辑首页.
 struct HomeView: View {
     let store: AppStore
     let campus: Campus
@@ -11,39 +11,39 @@ struct HomeView: View {
     @State private var path: [HomeRoute] = []
     @State private var sheet: ScheduleRoute?
     @State private var loginForGrades = false
+    @State private var editing = false
+    @AppStorage("homeLayout") private var savedLayout = HomeLayout()
+    /// UI tests always start from the default order.
+    @State private var testLayout = HomeLayout()
     @Environment(\.pageMargin) private var margin
 
-    private var dateTitle: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.calendar = CampusCalendar.calendar
-        formatter.timeZone = CampusCalendar.calendar.timeZone
-        formatter.dateFormat = "M月d日 EEEE"
-        return formatter.string(from: store.now)
-    }
+    private var layout: Binding<HomeLayout> { store.isUITest ? $testLayout : $savedLayout }
 
     var body: some View {
-        let agenda = store.agenda(campus: campus)
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    header(agenda.teachingWeek)
-                    timetable(agenda)
-                    SectionTitle("学习").padding(.top, 8).accessibilityAddTraits(.isHeader)
-                    HomeToolCard(tools: HomeTool.study, tint: .indigo, open: open)
-                    SectionTitle("生活").padding(.top, 8).accessibilityAddTraits(.isHeader)
-                    HomeToolCard(tools: HomeTool.life, tint: .teal, open: open)
-                    footer
+                    let sections = layout.wrappedValue.visible
+                    ForEach(sections) { section in
+                        content(section, first: section == sections.first)
+                    }
+                    if store.hasExamples {
+                        ExampleScheduleNotice(store: store, text: "今日课表为虚构的示例课程").padding(.top, 14)
+                    }
                 }
                 .padding(.horizontal, margin)
                 .padding(.bottom, 20)
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HomeHeader(now: store.now) { editing = true }
+            }
             .browsingText()
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Palette.canvas)
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBar(.hidden)
             .navigationDestination(for: HomeRoute.self) { route in
-                HomeDestination(route: route, store: store, campus: campus)
+                HomeDestination(route: route, store: store, campus: campus).navigationBar(.visible)
             }
             .scheduleSheets($sheet, store: store, campus: campus)
             .sheet(isPresented: $loginForGrades) {
@@ -52,6 +52,24 @@ struct HomeView: View {
             } content: {
                 SchoolLoginSheet(store: store, campus: campus)
             }
+            .sheet(isPresented: $editing) { HomeEditorSheet(layout: layout) }
+        }
+    }
+
+    @ViewBuilder private func content(_ section: HomeSection, first: Bool) -> some View {
+        switch section {
+        case .timetable:
+            DayCard(store: store, campus: campus, showsClock: layout.wrappedValue.showsClock,
+                    sheet: $sheet, openSchedule: openSchedule)
+                .padding(.top, first ? 0 : 28)
+        case .exams:
+            EmptyView()
+        case .study:
+            SectionTitle(section.title, top: first ? 0 : 28)
+            HomeTiles(tools: HomeTool.study, open: open)
+        case .life:
+            SectionTitle(section.title, top: first ? 0 : 28)
+            HomeTiles(tools: HomeTool.life, open: open)
         }
     }
 
@@ -62,138 +80,59 @@ struct HomeView: View {
             path.append(route)
         }
     }
+}
 
-    private func header(_ week: TeachingWeek) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(dateTitle)
-                .font(.title.bold())
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("today.date")
-            HStack(spacing: 6) {
-                Button { sheet = .terms } label: {
-                    HStack(spacing: 4) {
-                        Text(week.title).fontWeight(.medium)
-                        Image(systemName: "chevron.down").font(.caption2.bold())
-                    }
-                    .frame(minHeight: Metrics.target)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(Text(week.title))
-                .accessibilityHint("切换学期或设置第一周")
-                .accessibilityIdentifier("today.week")
-                .disabled(store.local.problems[.terms] != nil)
-                Text("·").foregroundStyle(Color.secondary).accessibilityHidden(true)
-                Text(campus.title)
-                    .foregroundStyle(Color.secondary)
-                    .accessibilityIdentifier("today.campus")
-            }
-            .font(.subheadline)
-        }
-        .padding(.top, 8)
-        .accessibilityElement(children: .contain)
+// MARK: - Header
+
+/// The brand and the date share one baseline. A narrow phone or large text puts the date below.
+private struct HomeHeader: View {
+    let now: Date
+    let edit: @MainActor () -> Void
+    @Environment(\.pageMargin) private var margin
+
+    private var date: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = CampusCalendar.calendar
+        formatter.timeZone = CampusCalendar.calendar.timeZone
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter.string(from: now)
     }
 
-    @ViewBuilder private func timetable(_ agenda: TodayAgenda) -> some View {
-        Button(action: openSchedule) {
-            SectionTitle("今日课表") {
-                HStack(spacing: 4) {
-                    Text("完整课表")
-                    RowChevron()
-                }
+    var body: some View {
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) { texts }
+                VStack(alignment: .leading, spacing: 0) { texts }
             }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("今日课表")
-        .accessibilityHint("在课表中查看本周")
-        .accessibilityIdentifier("today.schedule")
-        VStack(alignment: .leading, spacing: Metrics.cardSpacing) {
-            if store.local.problems[.courses] != nil || store.local.problems[.terms] != nil {
-                Notice("本机课表暂时无法读取。请在“个人”中查看数据状态。").cardRow().card()
-            } else {
-                if agenda.teachingWeek.number == nil {
-                    TermNotice(week: agenda.teachingWeek) { sheet = .terms }
-                }
-                if store.courses.isEmpty {
-                    EmptySchedule(store: store, campus: campus, route: $sheet)
-                } else {
-                    today(agenda)
-                    if store.hasExamples { ExampleScheduleNotice(store: store) }
-                }
+            Spacer(minLength: 0)
+            Button(action: edit) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: Metrics.target, height: Metrics.target)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .controlSurface(Circle(), fallback: Palette.card)
+            .accessibilityLabel("编辑首页")
+            .accessibilityShowsLargeContentViewer { Label("编辑首页", systemImage: "pencil") }
+            .accessibilityIdentifier("home.edit")
         }
+        .frame(minHeight: Metrics.target)
+        .padding(.horizontal, margin)
+        .padding(.bottom, 12)
+        .background(Palette.canvas)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
-    /// Courses without a confirmed time share one row here, because a synced timetable can hold
-    /// several of them all term. 课表 lists each one.
-    @ViewBuilder private func today(_ agenda: TodayAgenda) -> some View {
-        let pending = agenda.unconfirmedCourses
-        let dated = agenda.teachingWeek.number != nil
-        if dated || !pending.isEmpty {
-            VStack(spacing: 0) {
-                if dated { lessons(agenda) }
-                if dated && !pending.isEmpty { RowDivider() }
-                if !pending.isEmpty { pendingRow(pending) }
-            }
-            .card()
-        }
-    }
-
-    private func pendingRow(_ courses: [LocalCourse]) -> some View {
-        Button { sheet = courses.count == 1 ? .detail(courses[0]) : .pending(courses) } label: {
-            HStack(spacing: Metrics.badgeGap) {
-                Notice(courses.count == 1 ? "\(courses[0].name) · 时间待确认" : "\(courses.count) 门课程时间待确认",
-                       symbol: "calendar.badge.exclamationmark")
-                RowChevron()
-            }
-            .cardRow()
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("today.pending")
-    }
-
-    @ViewBuilder private func lessons(_ agenda: TodayAgenda) -> some View {
-        if agenda.lessons.isEmpty {
-            Text(agenda.unconfirmedCourses.isEmpty ? "今天没有课程" : "今天暂无已确认的课程")
-                .font(.body)
-                .foregroundStyle(Color.secondary)
-                .cardRow(vertical: 16)
-        } else {
-            let focus = agenda.nextOrCurrentLesson?.id
-            CardRows(agenda.lessons) { lesson in
-                Button { sheet = .detail(lesson.course) } label: {
-                    LessonRow(line: LessonLine(lesson), highlighted: lesson.id == focus)
-                        .cardRow(vertical: lesson.id == focus ? 14 : 12,
-                                 fill: lesson.id == focus ? Wash(tint: lesson.course.color, light: 0.08, dark: 0.16) : nil)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("查看课程详情")
-                .accessibilityIdentifier(lesson.id == focus ? "today.highlight"
-                                                            : "today.course.\(lesson.course.startSection)")
-            }
-        }
-    }
-
-    /// One line where it fits, so it stays clear of the tab bar.
-    private var footer: some View {
-        let offline = Text("课表离线可用").accessibilityIdentifier("today.offline")
-        let disclaimer = Text("学生维护，非学校官方应用").accessibilityIdentifier("today.disclaimer")
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
-                offline
-                Text("·").accessibilityHidden(true)
-                disclaimer
-            }
-            VStack(spacing: 2) {
-                offline
-                disclaimer
-            }
-        }
-        .font(.footnote)
-        .foregroundStyle(Color.secondary)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 24)
+    @ViewBuilder private var texts: some View {
+        Text("武科大 Wiki").pageTitle().lineLimit(1).minimumScaleFactor(0.7)
+        Text(date)
+            .font(.headline.monospacedDigit())
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .accessibilityIdentifier("today.date")
     }
 }
 
@@ -201,84 +140,120 @@ struct HomeView: View {
 
 enum HomeRoute: String, Hashable {
     case gpa, grades, curricula, contests, times
-    case food, places, delivery, accommodation, navigation
+    case food, places, delivery, accommodation
 }
 
-/// Only tools that work on iOS appear here. 学习 keeps Android's names and order. 生活 holds the
-/// campus life pages iOS has, because Android's own entries there need modules iOS does not have yet.
-private struct HomeTool: Identifiable {
-    let route: HomeRoute
-    let title, symbol: String
-    var id: HomeRoute { route }
+/// Android's names and order. A tool without an iOS page opens its web page and shows ↗.
+struct HomeTool: Identifiable {
+    enum Target {
+        case page(HomeRoute)
+        case web(URL)
+    }
+
+    let id, title: String
+    let icon: EntryIcon
+    let target: Target
+
+    private init(_ route: HomeRoute, _ title: String, _ icon: EntryIcon) {
+        id = route.rawValue
+        self.title = title
+        self.icon = icon
+        target = .page(route)
+    }
+
+    private init(_ id: String, _ title: String, _ icon: EntryIcon, _ url: URL) {
+        self.id = id
+        self.title = title
+        self.icon = icon
+        target = .web(url)
+    }
 
     static let study = [
-        HomeTool(route: .gpa, title: "绩点计算", symbol: "chart.bar.fill"),
-        HomeTool(route: .grades, title: "成绩查询", symbol: "list.clipboard.fill"),
-        HomeTool(route: .curricula, title: "培养方案", symbol: "doc.text.fill"),
-        HomeTool(route: .contests, title: "竞赛查询", symbol: "trophy.fill"),
-        HomeTool(route: .times, title: "上课时间", symbol: "clock.fill")
+        HomeTool(.gpa, "绩点计算", .gpa),
+        HomeTool(.grades, "成绩查询", .grades),
+        HomeTool("average", "平均分", .average, WebPage.average),
+        HomeTool(.curricula, "培养方案", .curricula),
+        HomeTool(.contests, "竞赛查询", .contests),
+        HomeTool(.times, "上课时间", .times),
+        HomeTool("secondClass", "第二课堂", .secondClass, WebPage.secondClass),
+        HomeTool("library", "图书馆", .library, WebPage.library)
     ]
+    /// The first two are Android's. The other four are iOS pages, which Android keeps in 校园.
     static let life = [
-        HomeTool(route: .food, title: "食堂美食", symbol: "fork.knife"),
-        HomeTool(route: .delivery, title: "快递外卖", symbol: "shippingbox.fill"),
-        HomeTool(route: .places, title: "校区地点", symbol: "map.fill"),
-        HomeTool(route: .accommodation, title: "住宿生活", symbol: "bed.double.fill"),
-        HomeTool(route: .navigation, title: "武科大导航", symbol: "globe")
+        HomeTool("dorm", "查宿舍", .dorm, WebPage.dorm),
+        HomeTool("shuttle", "校车", .shuttle, WebPage.shuttle),
+        HomeTool(.food, "食堂美食", .food),
+        HomeTool(.delivery, "快递外卖", .delivery),
+        HomeTool(.places, "校区地点", .places),
+        HomeTool(.accommodation, "住宿生活", .accommodation)
     ]
 }
 
-/// Five equal columns in both cards, so the icons of 学习 and 生活 form straight lines.
-/// Accessibility sizes use full-width rows instead of shrinking the captions.
-private struct HomeToolCard: View {
+/// Two columns of equal tiles, 10 points apart both ways. Accessibility sizes use one column.
+private struct HomeTiles: View {
     let tools: [HomeTool]
-    let tint: Color
     let open: @MainActor (HomeRoute) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         if size.isAccessibilitySize {
-            CardRows(tools) { tool in
-                Button { open(tool.route) } label: {
-                    HStack(spacing: Metrics.badgeGap) {
-                        IconBadge(symbol: tool.symbol, tint: tint)
-                        Text(tool.title).font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        RowChevron()
-                    }
-                    .cardRow()
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("home.\(tool.route.rawValue)")
+            VStack(spacing: 10) {
+                ForEach(tools) { tile($0) }
             }
-            .card()
         } else {
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(tools) { tool in
-                    Button { open(tool.route) } label: {
-                        VStack(spacing: 7) {
-                            IconBadge(symbol: tool.symbol, tint: tint, side: 44)
-                            Text(tool.title)
-                                .font(.caption)
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                ForEach(Array(stride(from: 0, to: tools.count, by: 2)), id: \.self) { index in
+                    GridRow {
+                        ForEach(tools[index..<min(index + 2, tools.count)]) { tile($0) }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(tool.title))
-                    .accessibilityShowsLargeContentViewer {
-                        Label(tool.title, systemImage: tool.symbol)
-                    }
-                    .accessibilityIdentifier("home.\(tool.route.rawValue)")
                 }
             }
-            .dynamicTypeSize(...DynamicTypeSize.xLarge)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 14)
-            .card()
         }
+    }
+
+    @ViewBuilder private func tile(_ tool: HomeTool) -> some View {
+        switch tool.target {
+        case .page(let route):
+            Button { open(route) } label: { HomeTileLabel(tool: tool, web: false) }
+                .buttonStyle(TileButtonStyle())
+                .accessibilityIdentifier("home.\(tool.id)")
+        case .web(let url):
+            Link(destination: url) { HomeTileLabel(tool: tool, web: true) }
+                .buttonStyle(TileButtonStyle())
+                .accessibilityHint(WebPage.hint)
+                .accessibilityIdentifier("home.\(tool.id)")
+        }
+    }
+}
+
+private struct HomeTileLabel: View {
+    let tool: HomeTool
+    let web: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconBadge(symbol: tool.icon.symbol, hue: tool.icon.hue, size: .tile)
+            Text(tool.title)
+                .font(.headline)
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if web { RowArrow(kind: .web) }
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 16)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Palette.fill : Color.clear)
+            .tile()
     }
 }
 
@@ -303,7 +278,6 @@ private struct HomeDestination: View {
         case .contests: ContestsDirectoryView(catalog: catalog)
         case .food: FoodDirectoryView(store: store, catalog: catalog)
         case .places: PlacesView(catalog: catalog)
-        case .navigation: NavigationDirectoryView(store: store, catalog: catalog)
         case .delivery: guide("/life/delivery", in: catalog)
         case .accommodation: guide("/campus/accommodation", in: catalog)
         case .gpa, .grades, .times: EmptyView()

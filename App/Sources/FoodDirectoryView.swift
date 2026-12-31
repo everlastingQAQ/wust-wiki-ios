@@ -50,7 +50,7 @@ struct FoodDirectoryView: View {
                             FoodDirectoryView(store: store, catalog: catalog, page: .stalls(canteen))
                         } label: {
                             DirectoryRow(title: canteen.name, subtitle: canteen.location ?? canteen.description ?? "",
-                                         symbol: "fork.knife", tint: CampusCategory.life.tint)
+                                         icon: .food)
                         }
                     }
                 } header: {
@@ -94,7 +94,7 @@ struct FoodDirectoryView: View {
                 DishDetails(store: store, dish: dish)
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -176,12 +176,12 @@ private struct DishDetails: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(dish.name).font(.title3.bold())
                 if let price = dish.priceLabel {
-                    Text(price).font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
+                    Text(price).font(.headline.monospacedDigit()).foregroundStyle(Palette.tint)
                 }
             }
             if let text = dish.description { Text(text) }
             if let tags = dish.tags, !tags.isEmpty {
-                Text(tags.joined(separator: " · ")).font(.footnote).foregroundStyle(Color.secondary)
+                Text(tags.joined(separator: " · ")).font(.footnote).foregroundStyle(Palette.ink2)
             }
             if let stall = dish.stallName { DirectoryField(label: "档口", text: stall) }
             if let location = dish.locationText { DirectoryField(label: "位置", text: location) }

@@ -52,7 +52,7 @@ struct CoderDirectoryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle("俱乐部与校友博客")
         .directorySearch($query, prompt: "搜索名称、作者或标签")
@@ -88,7 +88,7 @@ struct LabDetailView: View {
                 WebsiteLink(title: "查看俱乐部目录", address: "https://wiki.wustacm.com/coder")
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("俱乐部")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -115,7 +115,7 @@ struct BlogDetailView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("校友博客")
         .navigationBarTitleDisplayMode(.inline)
     }

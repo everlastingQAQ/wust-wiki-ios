@@ -104,6 +104,42 @@ func termTitle(_ id: String) -> String {
     return "\(parts[0])-\(parts[1]) 第 \(parts[2]) 学期"
 }
 
+/// The same term as part of a line of facts: "2026-2027 · 第 1 学期".
+func termFacts(_ id: String) -> String {
+    let parts = id.split(separator: "-")
+    guard parts.count == 3 else { return id }
+    return "\(parts[0])-\(parts[1]) · 第 \(parts[2]) 学期"
+}
+
+extension LocalCourse {
+    /// "1-16周(双)" as people write it: "1–16 周(双)".
+    var weeksText: String {
+        weeksRaw.replacingOccurrences(of: "-", with: "–")
+            .replacingOccurrences(of: " 周", with: "周")
+            .replacingOccurrences(of: "周", with: " 周")
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// The small timetable on a week chip: which of its 7 × 5 cells hold a lesson that week.
+struct WeekMap: Equatable {
+    static let rows = 5
+    /// `day` and `row` count from 1. A row is one pair of sections.
+    struct Cell: Hashable { let day, row: Int }
+    let cells: Set<Cell>
+
+    init(week: Int, courses: [LocalCourse]) {
+        var cells: Set<Cell> = []
+        for course in courses where course.hasValidSections && course.parsedWeeks?.contains(week) == true {
+            for section in course.startSection...course.endSection {
+                let row = (section + 1) / 2
+                if row <= Self.rows { cells.insert(Cell(day: course.day, row: row)) }
+            }
+        }
+        self.cells = cells
+    }
+}
+
 /// Chinese text breaks after any character, so a narrow tile would show 高等数 / 学. Text that leaves
 /// less than two characters on its last line breaks after two instead, if that helps: 高等 / 数学.
 /// `capacity` is how many Chinese characters fit on one line.

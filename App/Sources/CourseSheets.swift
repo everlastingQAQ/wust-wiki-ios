@@ -16,7 +16,7 @@ struct CourseDetailSheet: View {
             NavigationStack {
                 CourseDetails(store: store, campus: campus, course: course)
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                        ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                         if course.source != .schoolSynced {
                             ToolbarItem(placement: .primaryAction) {
                                 Button("编辑") { editing = true }.accessibilityIdentifier("course.edit")
@@ -24,8 +24,21 @@ struct CourseDetailSheet: View {
                         }
                     }
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
             .schoolPrivacyShield()
         }
+    }
+}
+
+private struct CloseButton: View {
+    let close: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: close) { Label("关闭", systemImage: "xmark") }
+            .labelStyle(.iconOnly)
+            .tint(Palette.ink)
+            .accessibilityIdentifier("course.close")
     }
 }
 
@@ -62,15 +75,17 @@ struct CourseListSheet: View {
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                 }
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
             .schoolPrivacyShield()
         }
     }
 
     private var title: String {
-        guard case .slot(let slot) = content else { return "时间待确认" }
+        guard case .slot(let slot) = content else { return "排课时间待确认" }
         let sections = slot.start == slot.end ? "\(slot.start)" : "\(slot.start)–\(slot.end)"
         return "\(LocalCourse.dayNames[slot.day - 1]) · 第 \(sections) 节"
     }
@@ -78,8 +93,8 @@ struct CourseListSheet: View {
     @ViewBuilder private func sections(_ slot: ScheduleSlot) -> some View {
         if !slot.lessons.isEmpty {
             Section {
-                ForEach(slot.lessons.map(LessonLine.init)) { line in
-                    row(line.course) { LessonRow(line: line, showWeeks: true) }
+                ForEach(slot.lessons.map { LessonLine($0) }) { line in
+                    row(line.course) { LessonRow(line: line, details: line.details) }
                 }
             } header: {
                 Text("本周")
@@ -91,7 +106,8 @@ struct CourseListSheet: View {
             Section("其他周") {
                 ForEach(slot.others) { course in
                     let clock = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus))
-                    row(course) { LessonRow(line: LessonLine(course: course, clock: clock), showWeeks: true) }
+                    let line = LessonLine(course: course, clock: clock)
+                    row(course) { LessonRow(line: line, details: line.details) }
                 }
             }
         }
@@ -114,48 +130,75 @@ struct CourseListSheet: View {
     }
 }
 
+/// The course's colour, name and time, then one fact to a row.
 private struct CourseDetails: View {
     let store: AppStore
     let campus: Campus
     let course: LocalCourse
 
+    /// 本周 or 非本周, once both the week and the course's weeks are known.
+    private var weekNote: String? {
+        guard let week = store.teachingWeek.number, let weeks = course.parsedWeeks else { return nil }
+        return weeks.contains(week) ? "本周" : "非本周"
+    }
+
+    private var time: String {
+        TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus)) ?? "待确认"
+    }
+
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(course.color).frame(width: 10, height: 10).accessibilityHidden(true)
-                        Text(course.name).font(.title3.bold())
-                    }
-                    Text("\(course.dayTitle) · \(course.sectionsText)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.secondary)
-                }
-                .padding(.vertical, 2)
-                .separatorAtContentEdge()
-                .accessibilityElement(children: .combine)
-                DirectoryField(label: "地点", text: course.location.isEmpty ? "待定" : course.location)
-                DirectoryField(label: "教师", text: course.teacher.isEmpty ? "待定" : course.teacher)
-            }
-            Section("上课时间") {
-                if let time = TodayAgendaEngine.clockRange(for: course, campusTimes: store.times(campus)) {
-                    DirectoryField(label: "时间", text: "\(time)（\(campus.title)作息）")
-                }
-                DirectoryField(label: "周次", text: course.weeksRaw.isEmpty ? "待确认" : course.weeksRaw)
-                DirectoryField(label: "学期", text: termTitle(course.termId))
+                fact("时间", time)
+                fact("地点", course.location.isEmpty ? "待定" : course.location)
+                fact("教师", course.teacher.isEmpty ? "待定" : course.teacher)
+                fact("周次", course.weeksRaw.isEmpty ? "待确认" : course.weeksText)
+                fact("学期", termTitle(course.termId))
+                fact("来源", course.sourceTitle)
                 if course.needsConfirmation {
                     Notice(course.source == .schoolSynced ? "请前往教务系统核对原始时间" : "请编辑并确认周次和节次")
                 }
+            } header: {
+                heading
             }
             if !course.note.isEmpty {
                 Section("备注") { Text(course.note) }
             }
-            Section {
-                DirectoryField(label: "来源", text: course.sourceTitle)
-            }
         }
         .navigationTitle("课程详情")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var heading: some View {
+        HStack(spacing: 12) {
+            Capsule().fill(Palette.mark(course.colorToken)).frame(width: 5, height: 50).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(course.name).font(.title2.bold()).foregroundStyle(Palette.ink)
+                Text("\(course.dayTitle) · \(course.sectionsText)").font(.body).foregroundStyle(Palette.ink2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let weekNote {
+                Text(weekNote)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(weekNote == "本周" ? Palette.tint : Palette.ink2)
+            }
+        }
+        .textCase(nil)
+        // A list moves its headers inwards. This one stands on the card's edge.
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        LabeledContent {
+            Text(value).foregroundStyle(Palette.ink2).multilineTextAlignment(.trailing)
+        } label: {
+            Text(name).foregroundStyle(Palette.ink)
+        }
+        .font(.body.monospacedDigit())
+        .listRowInsets(EdgeInsets(top: 0, leading: Metrics.inset, bottom: 0, trailing: Metrics.inset))
+        .frame(minHeight: 47)
     }
 }
 
@@ -173,24 +216,25 @@ struct CourseEditorSheet: View {
         var name, teacher, location, weeks, color, note: String
         var day, start, end: Int
 
-        init(_ course: LocalCourse?, today: Date) {
+        init(_ course: LocalCourse?, day: Int, start: Int) {
             name = course?.name ?? ""
             teacher = course?.teacher ?? ""
             location = course?.location ?? ""
             weeks = course?.weeksRaw ?? "1-16周"
             color = course?.colorToken ?? "blue"
             note = course?.note ?? ""
-            day = course?.day ?? CampusCalendar.weekday(today)
-            start = course?.startSection ?? 1
-            end = course?.endSection ?? 2
+            self.day = course?.day ?? day
+            self.start = course?.startSection ?? start
+            end = course?.endSection ?? min(start + 1, LocalCourse.sections.upperBound)
         }
     }
 
-    init(store: AppStore, campus: Campus, course: LocalCourse? = nil) {
+    /// `day` and `start` fill in the place that was touched in the timetable.
+    init(store: AppStore, campus: Campus, course: LocalCourse? = nil, day: Int? = nil, start: Int = 1) {
         self.store = store
         self.campus = campus
         self.course = course
-        _draft = State(initialValue: Draft(course, today: store.now))
+        _draft = State(initialValue: Draft(course, day: day ?? CampusCalendar.weekday(store.now), start: start))
     }
 
     var body: some View {
@@ -208,7 +252,7 @@ struct CourseEditorSheet: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
                         ForEach(LocalCourse.colors, id: \.self) { color in
                             Button { draft.color = color } label: {
-                                Circle().fill(LocalCourse.tint(color))
+                                Circle().fill(Palette.course(color))
                                     .frame(width: 32, height: 32)
                                     .overlay {
                                         if draft.color == color {
@@ -299,7 +343,7 @@ struct CourseEditorSheet: View {
                 let numbers = weeks.map(String.init).joined(separator: ", ")
                 Text("第 \(numbers) 周")
                     .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Palette.ink2)
                     .accessibilityIdentifier("course.parsedWeeks")
             } else {
                 Notice("暂未识别周次，将归入待确认")
@@ -312,6 +356,7 @@ struct CourseEditorSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .font(.subheadline)
+                    .tint(Palette.tint)
                 }
             }
         } header: {

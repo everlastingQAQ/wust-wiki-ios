@@ -24,7 +24,7 @@ struct PlacesView: View {
                 Text("坐标来源为 © OpenStreetMap 贡献者及 Wikidata。打开苹果地图时会传递所选地点的名称和坐标。")
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("校区与地点")
@@ -66,7 +66,7 @@ struct PlaceDetailView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("地点详情")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -2,36 +2,6 @@ import SwiftUI
 import WikiContract
 import WikiCore
 
-struct GuidesListView: View {
-    let catalog: CampusCatalog
-    @State private var query = ""
-
-    var body: some View {
-        let results = catalog.search.results(in: .guides, query: query)
-        List {
-            Section {
-                ForEach(results) { result in
-                    if case .guide(let guide) = result.destination {
-                        NavigationLink {
-                            GuideReaderView(guide: guide)
-                        } label: {
-                            DirectoryRow(title: guide.title, subtitle: guide.description)
-                        }
-                        .accessibilityIdentifier("guide.\(guide.route)")
-                    }
-                }
-            } footer: {
-                Text("正文可离线阅读。网页中的交互工具和外部链接需要联网。")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .browsingText()
-        .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
-        .navigationTitle("校园手册")
-        .directorySearch($query, prompt: "搜索标题或正文")
-    }
-}
-
 struct GuideReaderView: View {
     let guide: GuideDocument
     @Environment(\.pageMargin) private var margin
@@ -45,9 +15,9 @@ struct GuideReaderView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(guide.description).font(.headline)
+                        Text(guide.description).font(.headline).foregroundStyle(Palette.ink)
                         Notice(guide.updated.map { "可离线 · 更新于 \($0)" } ?? "可离线",
-                               symbol: "checkmark.circle.fill", tint: .green, font: .footnote)
+                               symbol: "checkmark.circle.fill", tint: Palette.tint, font: .footnote)
                             .accessibilityIdentifier("guide.offline")
                     }
                     Divider()
@@ -57,11 +27,12 @@ struct GuideReaderView: View {
                     Divider()
                     WebsiteLink(title: "查看原文 · \(guide.sourceTitle)", address: guide.sourceURL)
                     Text("学生整理，办理要求请以学校最新通知为准。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(Palette.ink2)
                 }
                 .padding(.horizontal, margin)
                 .padding(.vertical, 16)
             }
+            .background(Palette.paper)
             .navigationTitle(guide.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -106,7 +77,7 @@ private struct GuideBlockView: View {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(block.ordered == true ? "\(index + 1)." : "•")
-                            .fontWeight(.semibold).foregroundStyle(.secondary)
+                            .fontWeight(.semibold).foregroundStyle(Palette.ink2)
                         Text(items[index]).lineSpacing(4).textSelection(.enabled)
                     }
                     .accessibilityElement(children: .combine)
@@ -114,7 +85,7 @@ private struct GuideBlockView: View {
             }
         case .callout:
             let warning = block.tone == "warning"
-            let tint: Color = warning ? .orange : .blue
+            let tint = warning ? Palette.warn : Palette.tint
             VStack(alignment: .leading, spacing: 8) {
                 Notice(block.title ?? (warning ? "注意" : "提示"),
                        symbol: warning ? "exclamationmark.triangle.fill" : "info.circle.fill",
@@ -123,7 +94,7 @@ private struct GuideBlockView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(Wash(tint: tint, light: 0.10, dark: 0.18), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Palette.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         case .table:
             GuideTable(columns: block.columns ?? [], rows: block.rows ?? [])
         case .linkCard, .webFallback:
@@ -131,7 +102,7 @@ private struct GuideBlockView: View {
                 WebsiteLink(title: block.kind == .webFallback ? "网页版 · \(title)" : title,
                             address: url, detail: block.text ?? "")
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(Palette.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
     }
@@ -158,7 +129,7 @@ private struct GuideTable: View {
                 }
             } else {
                 tableRow(columns).fontWeight(.semibold)
-                    .background(Wash(tint: .accentColor, light: 0.08, dark: 0.16))
+                    .background(Palette.fill)
                 ForEach(rows.indices, id: \.self) { i in
                     Divider()
                     tableRow(rows[i])
@@ -167,7 +138,7 @@ private struct GuideTable: View {
         }
         .font(.subheadline)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Palette.inset)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .textSelection(.enabled)
     }

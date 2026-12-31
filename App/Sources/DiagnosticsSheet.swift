@@ -22,7 +22,7 @@ struct DiagnosticsSheet: View {
                     }
                     .accessibilityIdentifier("diagnostics.filter")
                     if report.isEmpty {
-                        Text("暂无记录").foregroundStyle(Color.secondary)
+                        Text("暂无记录").foregroundStyle(Palette.ink2)
                             .accessibilityIdentifier("diagnostics.empty")
                     } else {
                         Text(report).font(.caption.monospaced())

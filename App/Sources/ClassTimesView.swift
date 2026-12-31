@@ -43,7 +43,7 @@ struct ClassTimesView: View {
                 Text("这里只用于查看。课表使用的作息可在“课表”或“个人”中更改，请以学校最新通知为准。")
             }
             if times.isEmpty {
-                Text("作息资料加载失败").foregroundStyle(Color.secondary)
+                Text("作息资料加载失败").foregroundStyle(Palette.ink2)
             }
             ForEach(periods(times)) { period in
                 Section(period.title) {
@@ -56,7 +56,7 @@ struct ClassTimesView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle("上课时间")
         .navigationBarTitleDisplayMode(.inline)

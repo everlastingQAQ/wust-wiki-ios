@@ -29,7 +29,7 @@ struct NavigationDirectoryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .overlay { if urls.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("武科大导航")

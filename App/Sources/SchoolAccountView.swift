@@ -28,92 +28,177 @@ extension SchoolSyncError {
     }
 }
 
+/// The first card of 个人: a mark, the state of the school login, then its two actions.
 struct SchoolAccountView: View {
     let store: AppStore
     let campus: Campus
-    @State private var login = false
+    @State private var sheet: Sheet?
+    /// 切换账号 closes the settings first and then opens the login.
+    @State private var opensLogin = false
+    @Environment(\.dynamicTypeSize) private var size
+
+    private enum Sheet: String, Identifiable {
+        case login, settings
+        var id: String { rawValue }
+    }
 
     private var account: SchoolAccount { store.school }
 
-    private var status: String {
+    private var status: (title: String, detail: String) {
         switch account.state {
-        case .signedOut: return "未登录 · 可继续使用离线功能"
-        case .authenticating: return "正在登录"
-        case .expired: return "会话过期，需重新登录"
+        case .signedOut: return ("未登录", "手动课表和绩点无需登录")
+        case .authenticating: return ("正在登录", "正在连接学校")
+        case .expired: return ("请重新登录学校账号", "学校会话已过期")
         case .authenticated(let scope):
             if let date = account.lastSync, let timetable = account.timetable {
-                return "\(timetable.termId) · \(timetable.courses.count) 门次\n上次同步 \(timestamp(date))"
+                return ("教务已连接", "\(termFacts(timetable.termId)) · \(syncTime(date, now: store.now)) 同步")
             }
-            return "\(scope.displayLabel) · 尚未同步课表"
+            return ("教务已连接", "\(scope.displayLabel) · 尚未同步课表")
         }
-    }
-
-    private func timestamp(_ date: Date) -> String {
-        let time = CampusCalendar.calendar.dateComponents([.hour, .minute], from: date)
-        return CampusCalendar.dayString(date) + String(format: " %02d:%02d", time.hour ?? 0, time.minute ?? 0)
     }
 
     var body: some View {
-        Section {
-            HStack(spacing: Metrics.badgeGap) {
-                IconBadge(symbol: "building.columns.fill")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("武科大教务同步").font(.body.weight(.medium))
-                    Text(status)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("school.status")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if account.busy { ProgressView() }
+        VStack(spacing: 0) {
+            Image(systemName: "person.fill")
+                .font(.system(size: 36))
+                .foregroundStyle(Color.white)
+                .frame(width: 76, height: 76)
+                .background(Palette.hero, in: Circle())
+                .accessibilityHidden(true)
+            VStack(spacing: 3) {
+                Text(status.title).font(.title2.bold()).foregroundStyle(Palette.ink)
+                Text(status.detail).font(.subheadline.monospacedDigit()).foregroundStyle(Palette.ink2)
             }
-            .padding(.vertical, 2)
-            .separatorAtContentEdge()
-            .sheet(isPresented: $login) { SchoolLoginSheet(store: store, campus: campus) }
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("school.status")
+            .padding(.top, 14)
+            if account.busy { ProgressView().padding(.top, 10) }
             if let message = account.failureMessage, account.failure != .sessionExpired || account.state == .signedOut {
-                Notice(message, font: .footnote)
+                Notice(message).padding(.top, 14)
             }
-            if account.scope != nil {
-                if !account.terms.isEmpty { termPicker }
-                refreshButtons
-            } else {
-                Button { login = true } label: {
-                    Text(account.state == .signedOut ? "登录教务系统" : "重新登录").wideButtonLabel()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(account.busy)
-                .accessibilityIdentifier("school.login")
-            }
-        } footer: {
-            footer
+            buttons.padding(.top, 20)
         }
-        if account.state != .signedOut || account.failure == .storageFailure {
-            Section {
-                if account.scope != nil {
-                    SchoolRemovalButton(title: "切换账号", confirmation: "清除并切换账号") {
-                        if await store.logoutSchool() { login = true }
-                    }
-                    .disabled(account.busy)
-                    .accessibilityIdentifier("school.switch")
-                }
-                SchoolRemovalButton(title: "退出并清除教务数据", confirmation: "确认退出并清除", role: .destructive) {
-                    await store.logoutSchool()
-                }
-                .accessibilityIdentifier("school.logout")
+        .padding(.top, 26)
+        .padding([.horizontal, .bottom], Metrics.inset)
+        .card()
+        .sheet(item: $sheet) {
+            if opensLogin {
+                opensLogin = false
+                sheet = .login
+            }
+        } content: { destination in
+            switch destination {
+            case .login:
+                SchoolLoginSheet(store: store, campus: campus)
+            case .settings:
+                SchoolSettingsSheet(store: store, campus: campus) { opensLogin = true }
             }
         }
     }
 
-    @ViewBuilder private var footer: some View {
-        if account.scope == nil {
-            Text("手动课表和绩点无需登录。应用不保存学校密码。")
-        } else if let grades = account.grades, let date = account.gradeSync {
-            Text("成绩 \(grades.entries.count) 条 · 更新于 \(timestamp(date))。成绩只保留在内存中，关闭应用后需重新获取。")
+    @ViewBuilder private var buttons: some View {
+        if size.isAccessibilitySize {
+            VStack(spacing: 10) { actions }
+        } else {
+            HStack(spacing: 10) { actions }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if account.scope != nil {
+            Button("登录设置") { sheet = .settings }
+                .buttonStyle(CapsuleButtonStyle())
+                .accessibilityIdentifier("school.settings")
+        } else {
+            Button(account.state == .signedOut ? "学校统一认证" : "重新登录") { sheet = .login }
+                .buttonStyle(CapsuleButtonStyle(kind: .filled))
+                .disabled(account.busy)
+                .accessibilityIdentifier("school.login")
+        }
+        // A failed clean-up can be repeated after the login is gone.
+        if account.state != .signedOut || account.failure == .storageFailure {
+            SchoolRemovalButton(title: "退出学校账号", confirmation: "确认退出并清除") {
+                await store.logoutSchool()
+            }
+            .buttonStyle(CapsuleButtonStyle(kind: .destructive))
+            .accessibilityIdentifier("school.logout")
+        }
+    }
+}
+
+/// "今天 09:00", or "9月6日 21:30" for another day.
+func syncTime(_ date: Date, now: Date) -> String {
+    let calendar = CampusCalendar.calendar
+    let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+    let day = calendar.isDate(date, inSameDayAs: now) ? "今天" : "\(parts.month ?? 0)月\(parts.day ?? 0)日"
+    return day + String(format: " %02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+}
+
+/// 登录设置: which term syncs, both refresh buttons, and the change to another account.
+private struct SchoolSettingsSheet: View {
+    let store: AppStore
+    let campus: Campus
+    /// The account is gone and the login should follow.
+    let switched: @MainActor () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var account: SchoolAccount { store.school }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if !account.terms.isEmpty { termPicker }
+                    refresh("刷新课表") {
+                        await store.refreshSchoolTimetable(termId: account.timetable?.termId, campus: campus)
+                    }
+                    .accessibilityIdentifier("school.refreshSchedule")
+                    refresh("刷新成绩") { await store.refreshSchoolGrades() }
+                        .accessibilityIdentifier("school.refreshGrades")
+                    if account.busy { ProgressView("正在连接学校") }
+                    if let message = account.failureMessage { Notice(message) }
+                } header: {
+                    Text("教务同步")
+                } footer: {
+                    grades
+                }
+                Section {
+                    SchoolRemovalButton(title: "切换账号", confirmation: "清除并切换账号") {
+                        guard await store.logoutSchool() else { return }
+                        switched()
+                        dismiss()
+                    }
+                    .disabled(account.busy)
+                    .accessibilityIdentifier("school.switch")
+                } footer: {
+                    Text("应用不保存账号和密码，只将学校会话保存到本机钥匙串。")
+                }
+            }
+            .navigationTitle("登录设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("school.settings.done")
+                }
+            }
+        }
+        .tint(Palette.tint)
+        .presentationDetents([.medium, .large])
+        .schoolPrivacyShield()
+    }
+
+    @ViewBuilder private var grades: some View {
+        if let grades = account.grades, let date = account.gradeSync {
+            Text("成绩 \(grades.entries.count) 条 · \(syncTime(date, now: store.now)) 更新。成绩只保留在内存中，关闭应用后需重新获取。")
                 .accessibilityIdentifier("school.gradeStatus")
         } else {
             Text("成绩可在“首页 → 成绩查询”中查看，只保留在内存中。")
         }
+    }
+
+    private func refresh(_ title: String, action: @escaping @MainActor () async -> Void) -> some View {
+        Button(title) { Task { await action() } }.disabled(account.busy)
     }
 
     private var termPicker: some View {
@@ -125,31 +210,11 @@ struct SchoolAccountView: View {
             }
         )) {
             if account.timetable == nil { Text("选择学期").tag(String?.none) }
-            ForEach(account.terms) { term in Text(term.id).tag(String?.some(term.id)) }
+            ForEach(account.terms) { term in Text(termTitle(term.id)).tag(String?.some(term.id)) }
         }
         .pickerStyle(.menu)
         .disabled(account.busy)
         .accessibilityIdentifier("school.term")
-    }
-
-    /// Two flexible labels without icons share the row, so both buttons are always the same size.
-    private var refreshButtons: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await store.refreshSchoolTimetable(termId: account.timetable?.termId, campus: campus) }
-            } label: {
-                Text("刷新课表").wideButtonLabel()
-            }
-            .accessibilityIdentifier("school.refreshSchedule")
-            Button {
-                Task { await store.refreshSchoolGrades() }
-            } label: {
-                Text("刷新成绩").wideButtonLabel()
-            }
-            .accessibilityIdentifier("school.refreshGrades")
-        }
-        .buttonStyle(.bordered)
-        .disabled(account.busy)
     }
 }
 
@@ -157,12 +222,11 @@ struct SchoolAccountView: View {
 private struct SchoolRemovalButton: View {
     let title: String
     let confirmation: String
-    var role: ButtonRole?
     let action: @MainActor () async -> Void
     @State private var confirming = false
 
     var body: some View {
-        Button(title, role: role) { confirming = true }
+        Button(title) { confirming = true }
             .confirmationDialog("清除本机教务数据？", isPresented: $confirming, titleVisibility: .visible) {
                 Button(confirmation, role: .destructive) { Task { await action() } }
                 Button("取消", role: .cancel) {}

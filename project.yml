@@ -56,6 +56,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xin.everlasting.wustwiki.preview
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: WikiTint
         INFOPLIST_KEY_CFBundleDisplayName: 武科大 Wiki
         INFOPLIST_KEY_NSFaceIDUsageDescription: 用于在打开学校登录页前验证设备所有者身份。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

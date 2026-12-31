@@ -42,7 +42,7 @@ struct ContestsDirectoryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle("竞赛目录")
         .directorySearch($query, prompt: "搜索竞赛、级别或组织单位")
@@ -56,15 +56,15 @@ private struct ContestLabel: View {
     var body: some View {
         let contest = entry.contest
         VStack(alignment: .leading, spacing: 4) {
-            Text(contest.name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+            Text(contest.name).font(.headline).foregroundStyle(Palette.ink)
             Text(contest.organizers.joined(separator: "、"))
                 .font(.subheadline)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Palette.ink2)
             HStack(spacing: 8) {
                 DirectoryBadge(title: contest.level)
                 Text((contest.ranked ? "榜单赛事 · " : "") + "第 \(contest.id) 项")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(Palette.ink2)
             }
             .padding(.top, 2)
         }
@@ -95,7 +95,7 @@ struct ContestDetailView: View {
                 WebsiteLink(title: "查看竞赛目录原文", address: "https://wiki.wustacm.com/study/contest")
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("竞赛详情")
         .navigationBarTitleDisplayMode(.inline)
     }

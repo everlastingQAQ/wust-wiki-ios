@@ -822,6 +822,183 @@ final class AppTests: XCTestCase {
         XCTAssertFalse(breaksAfterTwo("高等数学", capacity: 4))
     }
 
+    /// Every colour exists in the catalogue, and light, dark and both high-contrast values differ as specified.
+    @MainActor
+    func testPalette() throws {
+        func hex(_ name: String, _ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) throws -> String {
+            let traits = UITraitCollection { traits in
+                traits.userInterfaceStyle = style
+                traits.accessibilityContrast = contrast
+            }
+            let color = try XCTUnwrap(UIColor(named: name, in: .main, compatibleWith: traits), name)
+            var (red, green, blue, alpha) = (CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
+            color.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            XCTAssertEqual(alpha, 1, name)
+            return [red, green, blue].map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+        }
+        let expected: [(String, [String])] = [
+            ("WikiCanvas", ["F2F2F7", "000000", "EBEBF0", "000000"]),
+            ("WikiCard", ["FFFFFF", "1C1C1E", "FFFFFF", "242426"]),
+            ("WikiInk2", ["56575E", "ABACB4", "3A3B41", "D4D5DB"]),
+            ("WikiTint", ["1649B7", "84ABFF", "0F3A99", "B1C9FF"]),
+            ("WikiHero", ["1649B7", "1A469F", "0F3A99", "12377F"]),
+            ("WikiBadgeGray", ["62646C", "66686F", "54565D", "54565D"]),
+            ("WikiCourseBlue", ["3E66B3", "395487", "32569B", "314874"]),
+            ("WikiCoursePurple", ["8B4C95", "6C4373", "7B4284", "5F3B65"])
+        ]
+        for (name, values) in expected {
+            XCTAssertEqual(try hex(name, .light, .normal), values[0], name)
+            XCTAssertEqual(try hex(name, .dark, .normal), values[1], name)
+            XCTAssertEqual(try hex(name, .light, .high), values[2], name)
+            XCTAssertEqual(try hex(name, .dark, .high), values[3], name)
+        }
+        for token in LocalCourse.colors {
+            for prefix in ["WikiCourse", "WikiMark"] { XCTAssertNotNil(UIColor(named: prefix + token.capitalized)) }
+        }
+    }
+
+    /// A misspelt symbol would leave an empty badge.
+    @MainActor
+    func testEntrySymbolsAndLinks() throws {
+        let groups = CampusTopic.allCases.flatMap(\.groups)
+        let icons = (HomeTool.study + HomeTool.life).map(\.icon) + groups.flatMap(\.entries).map(\.icon)
+        for icon in icons { XCTAssertNotNil(UIImage(systemName: icon.symbol), icon.symbol) }
+        XCTAssertEqual(HomeTool.study.map(\.title),
+                       ["绩点计算", "成绩查询", "平均分", "培养方案", "竞赛查询", "上课时间", "第二课堂", "图书馆"])
+        XCTAssertEqual(HomeTool.life.map(\.title), ["查宿舍", "校车", "食堂美食", "快递外卖", "校区地点", "住宿生活"])
+        XCTAssertEqual(CampusTopic.allCases.map(\.title), ["概览", "校园", "学习", "生活", "Coder", "关于"])
+        XCTAssertEqual(CampusTopic.overview.groups.map(\.title), ["校园指南", "校园生活", "技术交流"])
+        for url in [WebPage.average, WebPage.dorm, WebPage.library, WebPage.shuttle, WebPage.secondClass] {
+            XCTAssertEqual(ContractValidator.safeHTTPSURL(url.absoluteString), url)
+        }
+
+        let index = try XCTUnwrap(Bundle.main.url(forResource: "native-index", withExtension: "json", subdirectory: "Data"))
+        let catalog = try CampusCatalog(directory: index.deletingLastPathComponent())
+        for entry in groups.flatMap(\.entries) {
+            XCTAssertNotEqual(catalog.entryTitle(entry.path), entry.path, "No published title")
+            if case .guide = entry.target { XCTAssertNotNil(catalog.guide(entry.path), entry.path) }
+        }
+        XCTAssertEqual(catalog.entryTitle("/study/course-grade-stats"), "平均分")
+        XCTAssertEqual(catalog.entryDescription("/campus/accommodation"), "宿舍信息、环境配置、缴费")
+        XCTAssertEqual(catalog.entryDescription("/life/food"), "")
+    }
+
+    func testHomeLayout() {
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.rawValue, "timetable,exams,study,life,clock")
+        XCTAssertEqual(layout.visible, [.timetable, .study, .life])
+        XCTAssertEqual(HomeLayout(rawValue: ""), layout)
+        layout.move(from: [2], to: 0)
+        XCTAssertEqual(layout.editable, [.life, .timetable, .study])
+        XCTAssertEqual(layout.order, [.life, .timetable, .exams, .study])
+        layout.hidden.insert(.study)
+        layout.showsClock = false
+        XCTAssertEqual(layout.visible, [.life, .timetable])
+        XCTAssertEqual(HomeLayout(rawValue: layout.rawValue), layout)
+        // Unknown and repeated names are ignored, and a missing section follows the one it usually follows.
+        XCTAssertEqual(HomeLayout(rawValue: "study,wallet,study,timetable").order, [.study, .life, .timetable, .exams])
+        var same = HomeLayout()
+        same.move(from: [0], to: 1)
+        XCTAssertEqual(same, HomeLayout())
+    }
+
+    @MainActor
+    func testDayTimelineAndDigest() throws {
+        let store = AppStore(now: Date(), isUITest: true)
+        let courses = AcademicExamples.courses(termId: "2026-2027-1", campus: .huangjiahu)
+        func lessons(_ clock: String, day: Int = 1) throws -> [ScheduledLesson] {
+            let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-07T\(clock):00+08:00"))
+            XCTAssertEqual(DayTimeline.clock(DayTimeline.minutes(now)), clock)
+            return TodayAgendaEngine.lessons(courses: courses, week: 2, day: day,
+                                             campusTimes: store.times(.huangjiahu), now: now)
+        }
+        let morning = DayDigest(try lessons("09:41"))
+        XCTAssertEqual(morning.periods, 3)
+        XCTAssertEqual(morning.compact.map(\.course.name), ["高等数学"])
+        XCTAssertEqual(morning.note(morning.lessons[0])?.text, "还剩 19 分钟")
+        XCTAssertEqual(morning.note(morning.lessons[1])?.text, "39 分钟后开始")
+        XCTAssertNil(morning.note(morning.lessons[2]))
+        // Between two lessons the next one shows, and after the last one it stays.
+        XCTAssertEqual(DayDigest(try lessons("13:00")).focus?.course.name, "程序设计")
+        XCTAssertEqual(DayDigest(try lessons("21:00")).focus?.course.name, "程序设计")
+        let friday = DayDigest(try lessons("09:41", day: 5))
+        XCTAssertFalse(friday.folds)
+        XCTAssertEqual(friday.compact.count, 3)
+        XCTAssertNil(DayDigest([]).focus)
+
+        let timeline = try XCTUnwrap(DayTimeline(morning.lessons))
+        XCTAssertEqual([timeline.first, timeline.last].map(DayTimeline.clock), ["08:00", "16:00"])
+        XCTAssertEqual(timeline.position(12 * 60), 0.5)
+        XCTAssertEqual(timeline.position(0), 0)
+        XCTAssertNil(DayTimeline([]))
+    }
+
+    func testGradeSelection() throws {
+        func grade(_ code: String, _ term: String, _ point: String, _ kind: GradeAttemptType = .regular,
+                   replacing: String? = nil) -> LocalGradeEntry {
+            LocalGradeEntry(term: term, code: code, name: code, credit: "2", point: point, attemptType: kind,
+                            replacementTerm: replacing)
+        }
+        let first = grade("甲", "2025-2026-1", "2.5")
+        let retake = grade("甲", "2025-2026-2", "3.8", .retake)
+        let invalid = grade("甲", "2026-2027-1", "")
+        let loose = [grade("", "2025-2026-1", "3"), grade("", "2025-2026-1", "4")]
+        let regular = grade("乙", "2025-2026-2", "1")
+        let makeup = grade("乙", "2025-2026-2", "2", .makeup)
+        let entries = [first, retake, invalid] + loose + [makeup, regular]
+        XCTAssertEqual(GradeSelection.ordered(entries).map(\.id),
+                       [invalid, retake, first, loose[0], loose[1], makeup, regular].map(\.id))
+        var selection = GradeSelection()
+        XCTAssertEqual(selection.selected(in: entries).map(\.id), [retake, loose[0], loose[1], makeup].map(\.id))
+        selection.toggle(first, in: entries)
+        selection.toggle(loose[0], in: entries)
+        selection.toggle(invalid, in: entries)
+        XCTAssertEqual(selection.selected(in: entries).map(\.id), [first, retake, loose[1], makeup].map(\.id))
+        // A second tap returns to the default.
+        selection.toggle(first, in: entries)
+        XCTAssertFalse(selection.contains(first, in: entries))
+
+        let samples = AcademicExamples.grades
+        let chosen = GPACalculator.summarize(GradeSelection().selected(in: samples)).allAttempts
+        XCTAssertEqual(chosen?.count, 3)
+        XCTAssertEqual(chosen?.credits, Decimal(string: "10.5"))
+        // With clean records the choice equals the calculator's own latest attempts.
+        XCTAssertEqual(chosen?.gpa, GPACalculator.summarize(samples).latestAttempt?.gpa)
+    }
+
+    @MainActor
+    func testWeekChipsAndGridMetrics() throws {
+        let courses = AcademicExamples.courses(termId: "2026-2027-1", campus: .huangjiahu)
+        let map = WeekMap(week: 2, courses: courses)
+        XCTAssertEqual(map.cells.count, 11)
+        XCTAssertTrue(map.cells.contains(WeekMap.Cell(day: 5, row: 3)))
+        XCTAssertFalse(map.cells.contains(WeekMap.Cell(day: 4, row: 3)))
+        XCTAssertTrue(WeekMap(week: 3, courses: courses).cells.contains(WeekMap.Cell(day: 4, row: 3)))
+        XCTAssertTrue(WeekMap(week: 25, courses: courses).cells.isEmpty)
+        XCTAssertEqual(GridMetrics.rows(for: courses), 5)
+
+        // The drawn phone: 400 points between the margins, five rows of 134 above the tab bar.
+        let drawn = GridMetrics(space: CGSize(width: 400, height: 735), rows: 5, scale: 3)
+        XCTAssertEqual(drawn.column, 49.33, accuracy: 0.01)
+        XCTAssertEqual(drawn.gap, 2.33, accuracy: 0.01)
+        XCTAssertEqual(drawn.row, 134)
+        XCTAssertTrue(drawn.fits)
+        XCTAssertEqual(drawn.frame(day: 7, start: 1, end: 2).maxX, 400, accuracy: 0.01)
+        // A small phone scrolls instead of squeezing the rows.
+        let small = GridMetrics(space: CGSize(width: 343, height: 480), rows: 5, scale: 2)
+        XCTAssertEqual(small.row, 112)
+        XCTAssertFalse(small.fits)
+
+        let raw = try LocalCourse(name: "甲", day: 1, startSection: 1, endSection: 2, weeksRaw: "1-16周(双)",
+                                  parsedWeeks: [2], campus: .huangjiahu, termId: "2026-2027-1")
+        XCTAssertEqual(raw.weeksText, "1–16 周(双)")
+        XCTAssertEqual(termFacts("2026-2027-1"), "2026-2027 · 第 1 学期")
+        XCTAssertEqual(termFacts("未知学期"), "未知学期")
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-07T09:41:00+08:00"))
+        XCTAssertEqual(syncTime(now.addingTimeInterval(-41 * 60), now: now), "今天 09:00")
+        XCTAssertEqual(syncTime(now.addingTimeInterval(-24 * 3600), now: now), "9月6日 09:41")
+    }
+
     func testPhysicalPageNumbers() {
         let url = URL(fileURLWithPath: "/test.pdf")
         for (page, expected) in [(nil, nil), (0, nil), (1, 0), (5, 4), (6, nil)] as [(Int?, Int?)] {

@@ -51,10 +51,10 @@ struct CurriculaDirectoryView: View {
                             }
                         }
                     } label: {
-                        Text("全校合编方案 · \(results.collections.count) 份").foregroundStyle(Color.primary)
+                        Text("全校合编方案 · \(results.collections.count) 份").foregroundStyle(Palette.ink)
                     }
                     // Matches the chevrons of navigation rows.
-                    .tint(Color(uiColor: .tertiaryLabel))
+                    .tint(Palette.ink3)
                 }
             } footer: {
                 Text("目录核对日期 \(catalog.native.curricula.checked)。历史方案仅供参考，请以学院现行要求为准。")
@@ -76,7 +76,7 @@ struct CurriculaDirectoryView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle("培养方案")
         .directorySearch($query, prompt: "搜索专业、学院或版本")
@@ -105,7 +105,7 @@ struct CurriculumDetailView: View {
                 collectionSections(collection)
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("方案详情")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $reading) { file in
@@ -125,7 +125,7 @@ struct CurriculumDetailView: View {
     @ViewBuilder private func recordSections(_ record: PlanRecord) -> some View {
         Section {
             DirectoryRow(title: record.program, subtitle: "\(record.level) · \(record.college)")
-            if record.documents.isEmpty { DirectoryBadge(title: "暂无附件", tint: .secondary) }
+            if record.documents.isEmpty { DirectoryBadge(title: "暂无附件", ink: Palette.ink2) }
             DirectoryField(label: "归档状态", text: record.status)
             if !record.note.isEmpty { Text(record.note).font(.subheadline) }
         }
@@ -135,14 +135,14 @@ struct CurriculumDetailView: View {
                 DirectoryField(label: "版本", text: doc.version)
                 DirectoryField(label: "资料来源", text: doc.provenance)
                 if !doc.note.isEmpty && doc.note != record.note {
-                    Text(doc.note).font(.subheadline).foregroundStyle(Color.secondary)
+                    Text(doc.note).font(.subheadline).foregroundStyle(Palette.ink2)
                 }
                 if doc.format == "网页" {
                     WebsiteLink(title: "在网页查看", address: doc.url)
                 } else if let spec = try? CurriculumDownloadSpec(document: doc, manifest: catalog.manifest) {
                     attachment(spec, title: doc.title, page: doc.page)
                 } else {
-                    Text("文件信息不完整，暂不可下载。").foregroundStyle(Color.secondary)
+                    Text("文件信息不完整，暂不可下载。").foregroundStyle(Palette.ink2)
                 }
                 referenceLinks(doc.sources.filter { !record.sources.contains($0) })
             }
@@ -161,7 +161,7 @@ struct CurriculumDetailView: View {
             if let spec {
                 attachment(spec, title: collection.title, page: nil)
             } else {
-                Text("文件信息不完整，暂不可下载。").foregroundStyle(Color.secondary)
+                Text("文件信息不完整，暂不可下载。").foregroundStyle(Palette.ink2)
             }
             referenceLinks(collection.sources)
         }
@@ -197,16 +197,16 @@ struct CurriculumDetailView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text("\(spec.fileExtension.uppercased()) · \(fileSize(spec.bytes))")
                 .font(.subheadline)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Palette.ink2)
             if store.opening.contains(spec.id) {
                 ProgressView(saved ? "正在校验…" : "正在下载并校验…")
             } else {
                 Button {
                     open(spec, title: title, page: page, download: !saved)
                 } label: {
-                    Text(saved ? "离线打开" : "下载并打开").wideButtonLabel()
+                    Text(saved ? "离线打开" : "下载并打开")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(CapsuleButtonStyle(kind: .filled))
                 .disabled(!store.opening.isEmpty)
             }
         }

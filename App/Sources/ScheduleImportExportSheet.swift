@@ -120,7 +120,7 @@ struct ScheduleImportExportSheet: View {
                         Text([course.dayTitle, course.sectionsText, course.weeksRaw]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline)
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(Palette.ink2)
                         if course.needsConfirmation {
                             Notice("时间待确认", symbol: "calendar.badge.exclamationmark", font: .footnote)
                         }

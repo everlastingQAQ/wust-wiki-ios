@@ -78,29 +78,15 @@ private struct RootView: View {
     var body: some View {
         Group {
             if store.localReady {
-                // The Android app's order. Its 钱包 tab has no iOS module yet, so it is left out.
-                TabView(selection: $tab) {
-                    HomeView(store: store, campus: campus.wrappedValue) {
-                        previewWeek = nil
-                        tab = .schedule
-                    }
-                    .tabItem { Label("首页", systemImage: "house") }
-                    .tag(AppTab.home)
-                    NavigationStack { ScheduleView(store: store, campus: campus, previewWeek: $previewWeek) }
-                        .tabItem { Label("课表", systemImage: "calendar") }
-                        .tag(AppTab.schedule)
-                    NavigationStack { CampusView(store: store) }
-                        .tabItem { Label("校园", systemImage: "building.columns") }
-                        .tag(AppTab.campus)
-                    NavigationStack { ProfileView(store: store, campus: campus) }
-                        .tabItem { Label("个人", systemImage: "person.crop.circle") }
-                        .tag(AppTab.profile)
-                }
+                tabs
             } else {
                 // Fill the screen, so its width is known before the first tab appears.
-                ProgressView("正在读取本机数据").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("正在读取本机数据")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.canvas)
             }
         }
+        .tint(Palette.tint)
         .environment(\.pageMargin, Metrics.margin(for: width))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .schoolPrivacyShield()
@@ -112,5 +98,43 @@ private struct RootView: View {
                 do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             }
         }
+    }
+
+    /// The Android app's order. Its 钱包 tab has no iOS module yet, so it is left out.
+    @ViewBuilder private var tabs: some View {
+        if #available(iOS 18, *) {
+            TabView(selection: $tab) {
+                Tab("首页", systemImage: "house.fill", value: AppTab.home) { home }
+                Tab("课表", systemImage: "calendar", value: AppTab.schedule) { schedule }
+                Tab("校园", systemImage: "building.columns.fill", value: AppTab.campus) { directory }
+                Tab("个人", systemImage: "person.crop.circle.fill", value: AppTab.profile) { profile }
+            }
+        } else {
+            TabView(selection: $tab) {
+                home.tabItem { Label("首页", systemImage: "house.fill") }.tag(AppTab.home)
+                schedule.tabItem { Label("课表", systemImage: "calendar") }.tag(AppTab.schedule)
+                directory.tabItem { Label("校园", systemImage: "building.columns.fill") }.tag(AppTab.campus)
+                profile.tabItem { Label("个人", systemImage: "person.crop.circle.fill") }.tag(AppTab.profile)
+            }
+        }
+    }
+
+    private var home: some View {
+        HomeView(store: store, campus: campus.wrappedValue) {
+            previewWeek = nil
+            tab = .schedule
+        }
+    }
+
+    private var schedule: some View {
+        NavigationStack { ScheduleView(store: store, campus: campus, previewWeek: $previewWeek) }
+    }
+
+    private var directory: some View {
+        NavigationStack { CampusView(store: store) }
+    }
+
+    private var profile: some View {
+        NavigationStack { ProfileView(store: store, campus: campus) }
     }
 }

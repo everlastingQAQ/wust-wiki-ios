@@ -66,6 +66,26 @@ def validate_codemagic():
             subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
 
+def validate_colors():
+    """Every Wiki colour holds light, dark and both high-contrast values, and the app names no other colour."""
+    folders = {path.stem: path for path in Path("App/Resources/Assets.xcassets").glob("Wiki*.colorset")}
+    modes = {frozenset(), frozenset({"dark"}), frozenset({"high"}), frozenset({"dark", "high"})}
+    for name, folder in folders.items():
+        entries = json.loads((folder / "Contents.json").read_text(encoding="utf-8"))["colors"]
+        require(len(entries) == 4 and {frozenset(item["value"] for item in entry.get("appearances", []))
+                                       for entry in entries} == modes, f"Missing appearance in {name}")
+        for entry in entries:
+            color = entry["color"]
+            require(color["color-space"] == "srgb" and set(color["components"]) == {"red", "green", "blue", "alpha"},
+                    f"Invalid colour in {name}")
+    source = Path("App/Sources/DesignSystem.swift").read_text(encoding="utf-8")
+    tokens = ("Blue", "Indigo", "Teal", "Orange", "Pink", "Purple")
+    used = set()
+    for name in re.findall(r'Color\("(Wiki\w+)"', source):
+        used |= {name + token for token in tokens} if name in ("WikiCourse", "WikiMark") else {name}
+    require(used == set(folders), f"Colour names differ from the catalogue: {sorted(used ^ set(folders))}")
+
+
 def validate():
     os.chdir(ROOT)
     inputs = [*Path("Data").glob("*.json"), *Path("Packages").glob("*/Tests/*/Fixtures/*.json"),
@@ -117,6 +137,7 @@ def validate():
     require(project["targets"]["WUSTWiki"]["settings"]["base"].get("INFOPLIST_KEY_NSFaceIDUsageDescription"),
             "Missing device owner authentication usage description")
     validate_simulators()
+    validate_colors()
     names = runpy.run_path("Scripts/export-screenshots.py")["NAMES"]
     require(len(set(names)) == 9 and "school-sync-light-standard" in names, "Expected nine required screenshots")
     require({"path": "App/Resources/Data", "type": "folder", "buildPhase": "resources"}

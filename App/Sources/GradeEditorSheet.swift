@@ -9,6 +9,7 @@ struct GradeEditorSheet: View {
 
     @State private var draft: Draft
     @State private var confirmDelete = false
+    @State private var confirmClear = false
     @State private var action = LocalAction()
 
     private struct Draft {
@@ -67,7 +68,7 @@ struct GradeEditorSheet: View {
                     }
                     if let reason = GPACalculator.skipReason(credit: draft.normalizedCredit, point: draft.normalizedPoint) {
                         Notice("\(reason.title(credit: draft.credit, point: draft.point))，可保存，试算时跳过。",
-                               symbol: "info.circle.fill", tint: .secondary, font: .footnote)
+                               symbol: "info.circle.fill", tint: Palette.ink2, font: .footnote)
                     }
                 } header: {
                     Text("成绩与绩点")
@@ -81,6 +82,18 @@ struct GradeEditorSheet: View {
                     Section {
                         Button("删除成绩", role: .destructive) { confirmDelete = true }
                             .accessibilityIdentifier("grade.delete")
+                        Button("清空全部本机成绩", role: .destructive) { confirmClear = true }
+                            .accessibilityIdentifier("gpa.clear")
+                            .confirmationDialog("清空全部本机成绩？此操作无法撤销。", isPresented: $confirmClear,
+                                                titleVisibility: .visible) {
+                                Button("清空成绩", role: .destructive) {
+                                    action.perform {
+                                        try await store.clearGrades()
+                                        dismiss()
+                                    }
+                                }
+                                Button("取消", role: .cancel) {}
+                            }
                     }
                 }
             }

@@ -3,90 +3,53 @@ import SchoolSession
 import WikiContract
 import WikiCore
 
+/// 个人: the school account, then settings, then information.
 struct ProfileView: View {
     let store: AppStore
     @Binding var campus: Campus
     @State private var showingDiagnostics = false
     @State private var showingTerms = false
-    @State private var taps = 0
     @State private var resetFile: LocalPersistence.File?
     @State private var action = LocalAction()
+    @Environment(\.pageMargin) private var margin
 
     private enum Route: Hashable { case downloads, privacy, about }
 
-    var body: some View {
-        List {
-            SchoolAccountView(store: store, campus: campus)
-            if !store.local.problems.isEmpty { recovery }
-            Section("校区与学期") {
-                Picker(selection: $campus) {
-                    ForEach(Campus.allCases, id: \.self) { value in Text(value.title).tag(value) }
-                } label: {
-                    HStack(spacing: Metrics.badgeGap) {
-                        IconBadge(symbol: "mappin.and.ellipse", tint: .gray)
-                        Text("校区").font(.body.weight(.medium))
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("settings.campus")
-                Button { showingTerms = true } label: {
-                    HStack(spacing: Metrics.badgeGap) {
-                        DirectoryRow(title: "学期与教学周", subtitle: "\(termTitle(store.termId)) · \(store.teachingWeek.title)",
-                                     symbol: "calendar", tint: .gray)
-                        RowChevron()
-                    }
-                }
-                .disabled(store.local.problems[.terms] != nil)
-                .accessibilityIdentifier("profile.terms")
-            }
-            Section {
-                NavigationLink(value: Route.downloads) {
-                    DirectoryRow(title: "已下载的培养方案", subtitle: store.storageSummary, symbol: "folder.fill", tint: .gray)
-                }
-                .accessibilityIdentifier("settings.downloads")
-            } header: {
-                Text("离线文件")
-            } footer: {
-                Text(store.terms == nil || store.catalog == nil ? "离线资料加载失败" : "校历与手册已内置，无需下载。")
-                    .accessibilityIdentifier("settings.offline")
-            }
-            Section("应用信息") {
-                #if PREVIEW_DIAGNOSTICS
-                Button {
-                    taps += 1
-                    if taps == 5 {
-                        taps = 0
-                        showingDiagnostics = true
-                    }
-                } label: { version }
-                .accessibilityIdentifier("settings.version")
-                .accessibilityHint("连续轻点五次打开诊断")
-                #if DEBUG
-                if store.isUITest { diagnosticsButton }
-                #endif
-                #else
-                version.accessibilityIdentifier("settings.version")
-                diagnosticsButton
-                #endif
-                NavigationLink(value: Route.privacy) {
-                    DirectoryRow(title: "隐私说明", symbol: "hand.raised.fill", tint: .gray)
-                }
-                .accessibilityIdentifier("settings.privacy")
-                NavigationLink(value: Route.about) {
-                    DirectoryRow(title: "关于", symbol: "book.closed.fill", tint: .gray)
-                }
-                .accessibilityIdentifier("settings.about")
-            }
+    private var week: String {
+        switch store.teachingWeek {
+        case .week(let number): "第 \(number) 周"
+        case .beforeTerm: "未开学"
+        case .outOfRange: "超出学期"
+        case .unconfirmed: "待确认"
         }
-        .listStyle(.insetGrouped)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: Metrics.cardSpacing) {
+                SchoolAccountView(store: store, campus: campus)
+                if !store.local.problems.isEmpty { recovery }
+                settings
+                information
+                Text("学生维护，非学校官方应用")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.ink2)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, -4)
+            }
+            .padding(.horizontal, margin)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+        }
         .browsingText()
+        .background(Palette.canvas)
         .navigationTitle("个人")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inlineLarge)
         .navigationDestination(for: Route.self) { route in
             switch route {
             case .downloads: SavedCurriculaView(store: store)
             case .privacy: PrivacyView()
-            case .about: AboutView()
+            case .about: AboutView(store: store)
             }
         }
         .task { await store.refreshSaved() }
@@ -95,29 +58,74 @@ struct ProfileView: View {
         .localAction(action)
     }
 
-    private var recovery: some View {
-        Section {
-            ForEach(LocalPersistence.File.allCases) { file in
-                if let problem = store.local.problems[file] {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(file.title).font(.headline)
-                        switch problem {
-                        case .corrupt:
-                            Text("文件已损坏，原件保留在本机。重置会永久删除此文件。")
-                            Button("重置\(file.title)", role: .destructive) { resetFile = file }
-                                .buttonStyle(.borderless)
-                        case .newerVersion:
-                            Text("文件来自其他版本，已暂停写入。请更新应用后重试。")
-                        default:
-                            Text("暂时无法读取，原文件没有更改。请解锁设备后重试。")
-                        }
-                    }
+    private var settings: some View {
+        VStack(spacing: 0) {
+            Menu {
+                Picker("校区", selection: $campus) {
+                    ForEach(Campus.allCases, id: \.self) { value in Text(value.title).tag(value) }
                 }
+                .pickerStyle(.inline)
+            } label: {
+                EntryRow(icon: EntryIcon("mappin.and.ellipse", .blue), title: "校区", value: campus.title,
+                         size: .setting, accessory: .menu)
+            }
+            .accessibilityIdentifier("settings.campus")
+            divider
+            Button { showingTerms = true } label: {
+                EntryRow(icon: EntryIcon("calendar", .jade), title: "学期与教学周", value: week, size: .setting)
+            }
+            .buttonStyle(RowButtonStyle())
+            .disabled(store.local.problems[.terms] != nil)
+            .accessibilityIdentifier("profile.terms")
+            divider
+            NavigationLink(value: Route.downloads) {
+                EntryRow(icon: EntryIcon("arrow.down.circle.fill", .violet), title: "已下载的培养方案",
+                         value: store.storageUnavailable ? "无法读取" : "\(store.saved.count) 份", size: .setting)
+            }
+            .buttonStyle(RowButtonStyle())
+            .accessibilityIdentifier("settings.downloads")
+        }
+        .card()
+    }
+
+    private var information: some View {
+        VStack(spacing: 0) {
+            NavigationLink(value: Route.privacy) {
+                EntryRow(icon: EntryIcon("hand.raised.fill", .blue), title: "隐私说明", size: .setting)
+            }
+            .accessibilityIdentifier("settings.privacy")
+            divider
+            Button { showingDiagnostics = true } label: {
+                EntryRow(icon: EntryIcon("questionmark.circle.fill", .jade), title: "帮助与诊断", size: .setting)
+            }
+            .accessibilityIdentifier("settings.diagnosticsButton")
+            divider
+            NavigationLink(value: Route.about) {
+                EntryRow(icon: EntryIcon("info.circle.fill", .gray), title: "关于", value: store.version, size: .setting)
+            }
+            .accessibilityIdentifier("settings.about")
+        }
+        .buttonStyle(RowButtonStyle())
+        .card()
+    }
+
+    /// Takes no height, so every row stays 54 points tall.
+    private var divider: some View {
+        RowDivider(leading: EntryRow.separator(.setting)).frame(height: 0, alignment: .top).zIndex(1)
+    }
+
+    /// Damaged files come first, because everything below may be missing data.
+    private var recovery: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("本机数据状态").font(.headline).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+            ForEach(LocalPersistence.File.allCases) { file in
+                if let problem = store.local.problems[file] { status(of: file, problem) }
             }
             Button("重试读取") { action.perform { await store.loadLocalData() } }
-        } header: {
-            Text("本机数据状态")
+                .buttonStyle(CapsuleButtonStyle())
         }
+        .padding(Metrics.inset)
+        .card()
         .confirmationDialog("永久删除损坏的文件？", isPresented: Binding(
             get: { resetFile != nil }, set: { if !$0 { resetFile = nil } }
         ), titleVisibility: .visible, presenting: resetFile) { file in
@@ -128,19 +136,23 @@ struct ProfileView: View {
         }
     }
 
-    private var version: some View {
-        DirectoryRow(title: "版本 \(store.version) (\(store.build))", subtitle: store.channel.rawValue,
-                     symbol: "info.circle.fill", tint: .gray)
-    }
-
-    private var diagnosticsButton: some View {
-        Button { showingDiagnostics = true } label: {
-            HStack(spacing: Metrics.badgeGap) {
-                DirectoryRow(title: "帮助与诊断", symbol: "stethoscope", tint: .gray)
-                RowChevron()
+    @ViewBuilder private func status(of file: LocalPersistence.File, _ problem: LocalPersistence.Problem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Notice(file.title, font: .headline)
+            Group {
+                switch problem {
+                case .corrupt: Text("文件已损坏，原件保留在本机。重置会永久删除此文件。")
+                case .newerVersion: Text("文件来自其他版本，已暂停写入。请更新应用后重试。")
+                default: Text("暂时无法读取，原文件没有更改。请解锁设备后重试。")
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(Palette.ink2)
+            if problem == .corrupt {
+                Button("重置\(file.title)") { resetFile = file }
+                    .buttonStyle(CapsuleButtonStyle(kind: .destructive))
             }
         }
-        .accessibilityIdentifier("settings.diagnosticsButton")
     }
 }
 
@@ -156,29 +168,57 @@ private struct PrivacyView: View {
                 Text("诊断仅保留在内存中，不含课表和成绩，由你主动复制或分享。")
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("隐私说明")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct AboutView: View {
+    let store: AppStore
+    @State private var showingDiagnostics = false
+    @State private var taps = 0
+
     var body: some View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("武科大 Wiki").font(.title3.bold())
-                    Text("校园生活指南、本机课表与绩点计算").font(.subheadline).foregroundStyle(Color.secondary)
+                    Text("武科大 Wiki").font(.title2.bold()).foregroundStyle(Palette.ink)
+                    Text("校园生活指南、本机课表与绩点计算").font(.subheadline).foregroundStyle(Palette.ink2)
                 }
                 .padding(.vertical, 2)
                 WebsiteLink(title: "武科大 Wiki 网页版", address: "https://wiki.wustacm.com/")
             } footer: {
                 Text("学生维护，非学校官方应用。校园资料来自获授权的武科大 Wiki。校历、成绩和办理要求请以学校最新通知及教务系统为准。")
             }
+            Section {
+                version
+            } footer: {
+                Text(store.terms == nil || store.catalog == nil ? "离线资料加载失败" : "校历与手册已内置，无需下载。")
+                    .accessibilityIdentifier("settings.offline")
+            }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingDiagnostics) { DiagnosticsSheet(store: store) }
+    }
+
+    @ViewBuilder private var version: some View {
+        let row = DirectoryRow(title: "版本 \(store.version) (\(store.build))", subtitle: store.channel.rawValue)
+        #if PREVIEW_DIAGNOSTICS
+        Button {
+            taps += 1
+            if taps == 5 {
+                taps = 0
+                showingDiagnostics = true
+            }
+        } label: { row }
+        .accessibilityIdentifier("settings.version")
+        .accessibilityHint("连续轻点五次打开诊断")
+        #else
+        row.accessibilityIdentifier("settings.version")
+        #endif
     }
 }
 

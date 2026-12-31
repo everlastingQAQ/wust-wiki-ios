@@ -18,7 +18,13 @@ enum AcademicExamples {
             ("大学物理", "曹老师", "教一楼 301", 5, 1, "1-16周", "purple"),
             ("艺术鉴赏", "夏老师", "教三楼 105", 5, 5, "1-8周", "pink"),
             ("工程制图", "陈老师", "教三楼 211", 5, 5, "1-16周(双)", "orange"),
-            ("实践活动", "方老师", "活动中心", 6, 3, "另行通知", "teal")
+            ("实践活动", "方老师", "活动中心", 6, 3, "另行通知", "teal"),
+            // Grey in week 2, because they run in other weeks.
+            ("形势与政策", "夏老师", "教二楼 108", 4, 5, "1-16周(单)", "pink"),
+            ("创新实践", "方老师", "实验楼 401", 6, 3, "6-9周", "purple"),
+            // Hidden behind 工程制图 and 程序设计 in week 2, which get a folded corner.
+            ("金工实习", "陈老师", "工程训练中心", 2, 3, "17-18周", "blue"),
+            ("课程设计", "沈老师", "实验楼 305", 4, 7, "13-16周", "pink")
         ]
         return rows.compactMap { row in
             try? LocalCourse(name: row.name, teacher: row.teacher, location: row.place, day: row.day,

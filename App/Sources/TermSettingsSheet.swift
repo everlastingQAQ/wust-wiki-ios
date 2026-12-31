@@ -63,7 +63,7 @@ struct TermSettingsSheet: View {
                         .accessibilityIdentifier("term.monday")
                         Text("第 1 周从 \(CampusCalendar.dayString(monday)) 周一开始")
                             .font(.subheadline)
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(Palette.ink2)
                     } else if let date = store.school.terms.first(where: { $0.id == term })?.week1Monday {
                         Text("教务同步的第 1 周周一为 \(date)").font(.subheadline)
                     } else if let baseline = store.terms?.terms.first(where: { $0.id == term }),
@@ -72,7 +72,7 @@ struct TermSettingsSheet: View {
                     } else {
                         Text("校历尚未确认。请核对学校通知，再开启自定义设置。")
                             .font(.subheadline)
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(Palette.ink2)
                     }
                     if custom {
                         Button("恢复默认校历") { custom = false }

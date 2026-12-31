@@ -46,7 +46,7 @@ struct SavedCurriculaView: View {
                     }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .navigationTitle("已下载的培养方案")
         .navigationBarTitleDisplayMode(.inline)
@@ -81,11 +81,11 @@ struct SavedCurriculaView: View {
                     }
                 }
             } label: {
-                DirectoryRow(title: title, subtitle: fileSize(item.bytes), symbol: "doc.text.fill")
+                DirectoryRow(title: title, subtitle: fileSize(item.bytes), icon: EntryIcon("doc.text.fill", .jade))
             }
             .disabled(!store.opening.isEmpty)
         } else {
-            DirectoryRow(title: "旧版目录文件", subtitle: fileSize(item.bytes), symbol: "doc.fill", tint: .gray)
+            DirectoryRow(title: "旧版目录文件", subtitle: fileSize(item.bytes), icon: EntryIcon("doc.fill", .gray))
         }
     }
 

@@ -38,7 +38,7 @@ struct MajorsDirectoryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .browsingText()
         .overlay { if results.isEmpty { ContentUnavailableView.search(text: query) } }
         .navigationTitle("本科专业")
@@ -74,7 +74,7 @@ struct CollegeView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .wikiListCanvas()
         .navigationTitle("学院与专业")
         .navigationBarTitleDisplayMode(.inline)
     }

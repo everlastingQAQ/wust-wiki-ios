@@ -16,7 +16,7 @@ final class AppUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
                                "-uiTestTheme", theme, "-uiTestDynamicType", type,
-                               "-uiTestFixedDate", "2026-09-07T09:00:00+08:00"]
+                               "-uiTestFixedDate", "2026-09-07T09:41:00+08:00"]
         if seeded { app.launchArguments += ["-uiTestSeedSampleSchedule", "-uiTestSeedSampleGrades"] }
         if school { app.launchArguments.append("-uiTestSeedSchoolSync") }
         app.launch()
@@ -29,10 +29,13 @@ final class AppUITests: XCTestCase {
         let app = launch(seeded: false, school: true)
         _ = find("today.highlight", in: app)
         app.tabBars.buttons["个人"].tap()
-        XCTAssertTrue(find("school.status", in: app).label.contains("2026-2027-1"))
+        XCTAssertTrue(find("school.status", in: app).label.contains("2026-2027 · 第 1 学期"))
+        capture("school-sync-light-standard")
+        find("school.settings", in: app).tap()
         _ = find("school.gradeStatus", in: app)
         _ = find("school.term", in: app)
-        capture("school-sync-light-standard")
+        capture("school-settings-light-standard")
+        find("school.settings.done", in: app).tap()
         let logout = find("school.logout", in: app)
         if !logout.isHittable { app.swipeUp() }
         logout.tap()
@@ -41,8 +44,9 @@ final class AppUITests: XCTestCase {
         confirm.tap()
         _ = find("school.login", in: app)
         app.tabBars.buttons["首页"].tap()
-        _ = find("schedule.empty.add", in: app)
+        _ = find("today.sync", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["today.highlight"].exists)
+        capture("today-unsynced-light-standard")
     }
 
     /// Signed out, 成绩查询 asks for a login first. Signed in, it opens the synced grades.
@@ -83,9 +87,8 @@ final class AppUITests: XCTestCase {
         for (theme, type) in [("dark", "standard"), ("light", "ax3"), ("light", "standard")] {
             let app = launch(theme: theme, type: type)
             _ = find("today.highlight", in: app)
-            XCTAssertEqual(find("today.week", in: app).label, "第 2 教学周")
-            XCTAssertEqual(find("today.campus", in: app).label, "黄家湖")
-            XCTAssertTrue(find("today.pending", in: app).label.contains("实践活动"))
+            XCTAssertEqual(find("today.schedule", in: app).label, "今日课表，第 2 周，打开完整课表")
+            XCTAssertTrue(find("today.date", in: app).label.contains("9月7日"))
             capture("today-\(theme)-\(type)")
 
             app.tabBars.buttons["课表"].tap()
@@ -95,25 +98,25 @@ final class AppUITests: XCTestCase {
                 XCTAssertFalse(app.descendants(matching: .any)["schedule.grid"].exists)
             } else {
                 _ = find("schedule.grid", in: app)
-                _ = find("schedule.week", in: app)
+                XCTAssertEqual(find("schedule.week", in: app).label, "第 2 周")
             }
             capture("schedule-\(theme)-\(type)")
 
             app.tabBars.buttons["校园"].tap()
             _ = find("campus.category", in: app)
             let guide = find("guide./campus/accommodation", in: app)
-            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+            // Search opens on demand and never takes room on the page.
+            _ = find("campus.searchButton", in: app)
+            XCTAssertFalse(app.descendants(matching: .any)["campus.search"].exists)
             capture("campus-\(theme)-\(type)")
             if type == "ax3" {
                 guide.tap()
                 _ = find("guide.offline", in: app)
                 capture("guide-light-ax3")
             }
-            if theme == "light" {
-                app.tabBars.buttons["个人"].tap()
-                _ = find("school.login", in: app)
-                capture("profile-light-\(type)")
-            }
+            app.tabBars.buttons["个人"].tap()
+            _ = find("school.login", in: app)
+            capture("profile-\(theme)-\(type)")
             if theme == "light" && type == "standard" {
                 _ = find("settings.downloads", in: app)
                 app.tabBars.buttons["首页"].tap()
@@ -137,30 +140,120 @@ final class AppUITests: XCTestCase {
             XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists, name)
         }
         capture("schedule-conflict-light-standard")
-        app.buttons["完成"].tap()
+        find("course.close", in: app).tap()
 
-        app.buttons["下一周"].tap()
+        find("schedule.week", in: app).tap()
+        _ = find("schedule.weekStrip", in: app)
+        capture("weeks-light-standard")
+        find("schedule.week.3", in: app).tap()
+        waitForWeek(3, in: app)
         find("schedule.current", in: app).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["第 2 周"].waitForExistence(timeout: 5))
+        waitForWeek(2, in: app)
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["schedule.current"])
         waitForExpectations(timeout: 5)
 
-        // The tab keeps the week last shown, and the link on 首页 returns to the current one.
-        app.buttons["下一周"].tap()
-        _ = find("schedule.current", in: app)
+        // A swipe turns one page. The tab keeps the week last shown, and the card on 首页 returns
+        // to the current one.
+        find("schedule.grid", in: app).swipeLeft()
+        waitForWeek(3, in: app)
         app.tabBars.buttons["首页"].tap()
         app.tabBars.buttons["课表"].tap()
         _ = find("schedule.current", in: app)
         app.tabBars.buttons["首页"].tap()
         find("today.schedule", in: app).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["第 2 周"].waitForExistence(timeout: 5))
+        waitForWeek(2, in: app)
         XCTAssertTrue(app.tabBars.buttons["课表"].isSelected)
+    }
+
+    @MainActor
+    private func waitForWeek(_ week: Int, in app: XCUIApplication) {
+        let title = find("schedule.week", in: app)
+        expectation(for: NSPredicate(format: "label == %@", "第 \(week) 周"), evaluatedWith: title)
+        waitForExpectations(timeout: 5)
+    }
+
+    /// Row 4 of Monday is free in week 2.
+    @MainActor
+    func testHoldingAnEmptyPlaceStartsACourse() {
+        let app = launch()
+        app.tabBars.buttons["课表"].tap()
+        find("schedule.grid", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.72)).press(forDuration: 1)
+        _ = find("course.name", in: app)
+        XCTAssertTrue(app.staticTexts["第 7 节"].exists || app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "第 7 节", "第 7 节")).firstMatch.exists)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["schedule.grid"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDayCardExpandsAndOpensDetails() {
+        let app = launch()
+        XCTAssertTrue(find("today.highlight", in: app).label.contains("上课中 · 高等数学"))
+        XCTAssertFalse(app.descendants(matching: .any)["today.course.5"].exists)
+        find("today.expand", in: app).tap()
+        _ = find("today.course.3", in: app)
+        _ = find("today.course.5", in: app)
+        capture("today-expanded-light-standard")
+        find("today.expand", in: app).tap()
+        find("today.highlight", in: app).tap()
+        _ = find("course.edit", in: app)
+        capture("course-light-standard")
+        find("course.close", in: app).tap()
+    }
+
+    @MainActor
+    func testHomeEditorHidesAndRestoresASection() {
+        let app = launch()
+        find("home.edit", in: app).tap()
+        let row = find("home.editor.section.study", in: app)
+        capture("home-editor-light-standard")
+        // The row is a switch that contains the switch control.
+        let control = row.switches.firstMatch
+        (control.exists ? control : row).tap()
+        find("home.editor.done", in: app).tap()
+        _ = find("home.dorm", in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["home.gpa"].exists)
+        find("home.edit", in: app).tap()
+        find("home.editor.reset", in: app).tap()
+        find("home.editor.done", in: app).tap()
+        _ = find("home.gpa", in: app)
+    }
+
+    @MainActor
+    func testCampusTopics() {
+        let app = launch()
+        app.tabBars.buttons["校园"].tap()
+        for (topic, row) in [("campus", "campus.majors"), ("study", "campus.contests"), ("life", "campus.food"),
+                             ("coder", "campus.blogs"), ("about", "campus.web./about")] {
+            let segment = find("campus.topic.\(topic)", in: app)
+            segment.tap()
+            _ = find(row, in: app)
+            XCTAssertTrue(segment.isSelected, topic)
+            XCTAssertGreaterThanOrEqual(find("campus.category", in: app).frame.height, 40)
+        }
+        XCTAssertFalse(app.descendants(matching: .any)["guide./campus/accommodation"].exists)
+        capture("campus-about-light-standard")
+    }
+
+    @MainActor
+    func testGradesCanBeChosen() {
+        let app = launch()
+        reveal("home.gpa", in: app).tap()
+        let average = find("gpa.latest", in: app)
+        XCTAssertTrue(average.label.contains("3.78"))
+        // The older attempt of 高等数学 stands right below the latest one.
+        app.buttons.matching(identifier: "grade.toggle").element(boundBy: 1).tap()
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "3.43"), evaluatedWith: average)
+        waitForExpectations(timeout: 5)
+        app.buttons.matching(identifier: "grade.row").firstMatch.tap()
+        _ = find("grade.name", in: app)
     }
 
     @MainActor
     func testUnconfirmedWeekAndCourseEditor() {
         let app = launch(seeded: false)
-        XCTAssertEqual(find("today.week", in: app).label, "教学周待确认")
+        _ = find("today.sync", in: app)
+        app.tabBars.buttons["课表"].tap()
         find("schedule.confirmWeek", in: app).tap()
         _ = find("term.override", in: app)
         app.buttons["取消"].tap()
@@ -184,8 +277,8 @@ final class AppUITests: XCTestCase {
         clear.tap()
         XCTAssertTrue(app.staticTexts["diagnostics.empty"].waitForExistence(timeout: 5))
         app.buttons["diagnostics.done"].tap()
+        reveal("settings.about", in: app).tap()
         let version = app.buttons["settings.version"]
-        if !version.exists || !version.isHittable { app.swipeDown() }
         XCTAssertTrue(version.waitForExistence(timeout: 5))
         for _ in 0..<5 { version.tap() }
         XCTAssertTrue(app.staticTexts["diagnostics.empty"].waitForExistence(timeout: 5))
@@ -195,21 +288,25 @@ final class AppUITests: XCTestCase {
     func testOfflineSearchOpensEnrollment() {
         let app = launch()
         app.tabBars.buttons["校园"].tap()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        find("campus.searchButton", in: app).tap()
+        let search = find("campus.search", in: app)
         search.tap()
         search.typeText("入学")
+        _ = find("campus.result./campus/enrollment", in: app)
+        capture("campus-search-light-standard")
         find("campus.result./campus/enrollment", in: app).tap()
         XCTAssertTrue(app.navigationBars["新生入学办理"].waitForExistence(timeout: 5))
         _ = find("guide.offline", in: app)
         capture("guide-light-standard")
+        app.navigationBars.buttons.firstMatch.tap()
+        find("campus.searchCancel", in: app).tap()
+        _ = find("campus.category", in: app)
     }
 
     @MainActor
     func testCurriculaDirectory() {
         let app = launch()
-        app.tabBars.buttons["校园"].tap()
-        reveal("campus.curricula", in: app).tap()
+        reveal("home.curricula", in: app).tap()
         _ = find("curricula.college", in: app)
         _ = find("curriculum.4262169dae945fba", in: app)
         capture("curricula-light-standard")
@@ -225,6 +322,7 @@ final class AppUITests: XCTestCase {
     func testContestEditions() {
         let app = launch()
         app.tabBars.buttons["校园"].tap()
+        find("campus.topic.study", in: app).tap()
         reveal("campus.contests", in: app).tap()
         let older = app.buttons["2024"]
         XCTAssertTrue(older.waitForExistence(timeout: 5))
@@ -240,9 +338,7 @@ final class AppUITests: XCTestCase {
     @MainActor
     func testFoodUnavailableOpensOfflineGuide() {
         let app = launch()
-        app.tabBars.buttons["校园"].tap()
-        _ = find("campus.category", in: app)
-        reveal("campus.food", in: app).tap()
+        reveal("home.food", in: app).tap()
         find("food.offlineGuide", in: app).tap()
         XCTAssertTrue(app.navigationBars["快递与外卖"].waitForExistence(timeout: 5))
     }

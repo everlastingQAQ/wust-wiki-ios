@@ -14,7 +14,9 @@ NAMES = ("today-light-standard", "today-dark-standard", "today-light-ax3",
 EXTRA_NAMES = ("campus-dark-standard", "guide-light-standard", "curricula-light-standard",
                "contests-2025-light-standard", "contests-2024-light-standard", "diagnostics-light-standard",
                "schedule-conflict-light-standard", "schedule-light-ax3", "campus-light-ax3", "guide-light-ax3",
-               "profile-light-ax3")
+               "profile-light-ax3", "profile-dark-standard", "weeks-light-standard", "course-light-standard",
+               "today-expanded-light-standard", "today-unsynced-light-standard", "home-editor-light-standard",
+               "campus-about-light-standard", "campus-search-light-standard", "school-settings-light-standard")
 
 
 def export(source, output):

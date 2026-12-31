@@ -19,7 +19,7 @@ struct SchoolLoginSheet: View {
                             Text("本科生教务系统").font(.body.weight(.medium))
                             Text("auth.wust.edu.cn · bkjx.wust.edu.cn")
                                 .font(.footnote)
-                                .foregroundStyle(Color.secondary)
+                                .foregroundStyle(Palette.ink2)
                         }
                     }
                     .padding(.vertical, 2)
@@ -42,6 +42,7 @@ struct SchoolLoginSheet: View {
                         Text("登录并同步课表").wideButtonLabel()
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(Palette.tintFill)
                     .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                     .accessibilityIdentifier("school.submit")
                     // Next to the buttons that start a login, so small screens show it without scrolling.
